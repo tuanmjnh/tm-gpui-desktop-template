@@ -1,17 +1,20 @@
 use gpui::{
-    deferred, div, prelude::*, px, AnyElement, App, ClickEvent, FontWeight, MouseButton,
-    MouseDownEvent, ScrollHandle, SharedString, Window,
+    deferred, div, prelude::*, px, AnyElement, App, ClickEvent, MouseButton, MouseDownEvent,
+    ScrollHandle, SharedString, Window,
 };
 
+use super::icons::Icon;
+use super::overlay;
 use super::theme::Theme;
 use super::titlebar;
-use super::widgets::{ghost_button, scrollbar_overlay};
+use super::widgets::icon_button;
 use crate::i18n::t;
 use crate::services::settings::Language;
 
 /// Right-hand floating panel with a scrim below the titlebar. Backdrop click and
 /// the header close button call `on_close`; `Escape` is handled by the app shell.
-/// The header and optional footer stay fixed while the body scrolls.
+/// Header and optional footer stay fixed while the body scrolls with consistent
+/// top and bottom padding from `theme::OVERLAY`.
 #[allow(clippy::too_many_arguments)]
 pub fn panel(
     theme: &Theme,
@@ -27,7 +30,6 @@ pub fn panel(
     let theme = *theme;
     let title: SharedString = title.into();
     let subtitle: SharedString = subtitle.into();
-    let has_footer = footer.is_some();
     let mut panel = div()
         .id("app-slideover-panel")
         .role(gpui::Role::Complementary)
@@ -37,86 +39,27 @@ pub fn panel(
         .bg(theme.panel)
         .border_1()
         .border_color(theme.border_strong)
-        .shadow_lg()
+        .when(theme.shadows_enabled, |s| s.shadow_lg())
         .flex()
         .flex_col()
+        .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_start()
-                .justify_between()
-                .gap(px(12.))
-                .px(px(20.))
-                .pt(px(18.))
-                .pb(px(12.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .min_w(px(0.))
-                        .child(
-                            div()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.muted)
-                                .child(subtitle),
-                        ),
-                )
-                .child(
-                    ghost_button("slideover-close", t(lang, "common.close"), &theme)
-                        .on_click(on_close),
-                ),
-        )
-        .child(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h(px(0.))
-                .w_full()
-                .min_w(px(0.))
-                .child(
-                    div()
-                        .id("slideover-body")
-                        .flex_1()
-                        .min_h(px(0.))
-                        .w_full()
-                        .min_w(px(0.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll_handle)
-                        .px(px(20.))
-                        .when(!has_footer, |style| style.pb(px(20.)))
-                        .child(body),
-                )
-                .child(scrollbar_overlay(
-                    "slideover-scrollbar",
-                    scroll_handle.clone(),
-                    theme,
-                )),
-        );
-    if let Some(footer) = footer {
-        panel = panel.child(
-            div()
-                .flex_none()
-                .px(px(20.))
-                .py(px(14.))
-                .border_t_1()
-                .border_color(theme.border)
-                .child(footer),
-        );
+        .child(overlay::header(
+            title,
+            Some(subtitle),
+            &theme,
+            icon_button("slideover-close", Icon::X, t(lang, "common.close"), &theme)
+                .on_click(on_close),
+        ))
+        .child(overlay::scroll_body(
+            "slideover-body",
+            "slideover-scrollbar",
+            scroll_handle,
+            &theme,
+            body,
+        ));
+    if let Some(footer_el) = footer {
+        panel = panel.child(overlay::footer(&theme, footer_el));
     }
     deferred(
         div()

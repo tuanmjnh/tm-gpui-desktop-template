@@ -1,10 +1,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::*, px, relative, size, transparent_black, BorderStyle, Bounds, Corners,
-    DispatchPhase, Div, Edges, ElementId, FontWeight, Hsla, MouseButton, Role, ScrollHandle,
-    SharedString, Stateful,
+    div, point, prelude::*, px, relative, size, transparent_black, App, BorderStyle, Bounds,
+    Corners, DispatchPhase, Div, Edges, ElementId, FontWeight, Hsla, MouseButton, Role,
+    ScrollHandle, SharedString, Stateful, Window,
 };
 
 use super::icons::{icon, Icon};
@@ -214,6 +215,185 @@ pub fn scrollbar_overlay(id: &'static str, handle: ScrollHandle, theme: Theme) -
             .size_full(),
         )
 }
+/// Horizontal draggable range slider painted with `gpui::canvas`.
+///
+/// Supports click-to-jump and drag-to-scrub (even when the pointer moves outside
+/// the track). Values are snapped to `step` and clamped to `min..=max`.
+pub fn slider(
+    id: &'static str,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    theme: &Theme,
+    on_change: impl Fn(f64, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme = *theme;
+    let on_change = Rc::new(on_change);
+    let range = (max - min).max(f64::EPSILON);
+    let fraction = ((value - min) / range).clamp(0., 1.) as f32;
+
+    div()
+        .id(id)
+        .role(Role::Slider)
+        .w_full()
+        .h(px(24.))
+        .cursor_pointer()
+        .child(
+            gpui::canvas(
+                move |_bounds, _window, _cx| (),
+                move |bounds, _state, window, _cx| {
+                    let thumb_r = 8.0_f32;
+                    let thumb_d = thumb_r * 2.;
+                    let track_h = 4.0_f32;
+                    let usable = (bounds.size.width.as_f32() - thumb_d).max(1.);
+                    let track_x = bounds.left().as_f32() + thumb_r;
+                    let center_y = bounds.top().as_f32() + bounds.size.height.as_f32() / 2.;
+                    let thumb_cx = track_x + usable * fraction;
+
+                    let track_bounds = Bounds::new(
+                        point(px(track_x), px(center_y - track_h / 2.)),
+                        size(px(usable), px(track_h)),
+                    );
+                    let fill_bounds = Bounds::new(
+                        point(px(track_x), px(center_y - track_h / 2.)),
+                        size(px((usable * fraction).max(0.)), px(track_h)),
+                    );
+                    let thumb_bounds = Bounds::new(
+                        point(px(thumb_cx - thumb_r), px(center_y - thumb_r)),
+                        size(px(thumb_d), px(thumb_d)),
+                    );
+
+                    window.paint_quad(gpui::quad(
+                        track_bounds,
+                        Corners::all(px(track_h / 2.)),
+                        theme.border_strong,
+                        Edges::all(px(0.)),
+                        transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                    if fraction > 0. {
+                        window.paint_quad(gpui::quad(
+                            fill_bounds,
+                            Corners::all(px(track_h / 2.)),
+                            theme.accent,
+                            Edges::all(px(0.)),
+                            transparent_black(),
+                            BorderStyle::default(),
+                        ));
+                    }
+                    window.paint_quad(gpui::quad(
+                        thumb_bounds,
+                        Corners::all(px(thumb_r)),
+                        theme.accent,
+                        Edges::all(px(2.)),
+                        theme.surface,
+                        BorderStyle::default(),
+                    ));
+
+                    let left_f = bounds.left().as_f32();
+                    let width_f = bounds.size.width.as_f32();
+                    let down_change = on_change.clone();
+                    let move_change = on_change.clone();
+
+                    window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left {
+                            return;
+                        }
+                        if !bounds.contains(&ev.position) {
+                            return;
+                        }
+                        let next = slider_value_at(
+                            ev.position.x.as_f32(),
+                            left_f,
+                            width_f,
+                            min,
+                            max,
+                            step,
+                        );
+                        set_active_slider(Some((id, next)));
+                        down_change(next, window, cx);
+                        cx.stop_propagation();
+                        window.refresh();
+                    });
+
+                    window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        if !ev.dragging() {
+                            if active_slider().is_some_and(|(active_id, _)| active_id == id) {
+                                set_active_slider(None);
+                            }
+                            return;
+                        }
+                        let Some((active_id, last)) = active_slider() else {
+                            return;
+                        };
+                        if active_id != id {
+                            return;
+                        }
+                        let next = slider_value_at(
+                            ev.position.x.as_f32(),
+                            left_f,
+                            width_f,
+                            min,
+                            max,
+                            step,
+                        );
+                        if (next - last).abs() > f64::EPSILON * 4. {
+                            set_active_slider(Some((id, next)));
+                            move_change(next, window, cx);
+                            window.refresh();
+                        }
+                    });
+
+                    window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, _window, _cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        if active_slider().is_some_and(|(active_id, _)| active_id == id) {
+                            set_active_slider(None);
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+}
+
+thread_local! {
+    static ACTIVE_SLIDER: RefCell<Option<(&'static str, f64)>> = const { RefCell::new(None) };
+}
+
+fn active_slider() -> Option<(&'static str, f64)> {
+    ACTIVE_SLIDER.with(|cell| *cell.borrow())
+}
+
+fn set_active_slider(state: Option<(&'static str, f64)>) {
+    ACTIVE_SLIDER.with(|cell| *cell.borrow_mut() = state);
+}
+
+fn slider_value_at(
+    x: f32,
+    bounds_left: f32,
+    bounds_width: f32,
+    min: f64,
+    max: f64,
+    step: f64,
+) -> f64 {
+    let thumb_r = 8.0_f32;
+    let usable = (bounds_width - thumb_r * 2.).max(1.);
+    let t = ((x - (bounds_left + thumb_r)) / usable).clamp(0., 1.) as f64;
+    let raw = min + t * (max - min);
+    let snapped = if step > 0. {
+        min + ((raw - min) / step).round() * step
+    } else {
+        raw
+    };
+    snapped.clamp(min, max)
+}
+
 fn base_button(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     div()
         .id(id)
@@ -432,6 +612,47 @@ pub fn switch(id: impl Into<ElementId>, checked: bool, theme: &Theme) -> Statefu
         .child(div().size(px(14.)).rounded(theme.r(999.)).bg(knob))
 }
 
+/// Checkbox widget supporting checked and indeterminate states.
+pub fn checkbox(
+    id: impl Into<ElementId>,
+    checked: bool,
+    indeterminate: bool,
+    aria_label: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let theme = *theme;
+    let active = checked || indeterminate;
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_selected(checked)
+        .aria_label(aria_label)
+        .size(px(16.))
+        .rounded(theme.r(4.))
+        .border_1()
+        .border_color(if active {
+            theme.accent
+        } else {
+            theme.border_strong
+        })
+        .bg(if active {
+            theme.accent
+        } else {
+            theme.input_bg
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .cursor_pointer()
+        .when(indeterminate, |s| {
+            s.child(icon(Icon::Minus, 11., theme.on_accent))
+        })
+        .when(checked && !indeterminate, |s| {
+            s.child(icon(Icon::Check, 11., theme.on_accent))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,5 +671,17 @@ mod tests {
         assert_eq!(truncate("hello", 5), "hello");
         assert_eq!(truncate("hello world", 5), "hello…");
         assert_eq!(truncate("tệp tin dài", 4), "tệp …");
+    }
+
+    #[test]
+    fn slider_snaps_and_clamps_values() {
+        // Bounds left=0, width=216 -> usable=200 (8px inset each side)
+        assert_eq!(slider_value_at(-10.0, 0.0, 216.0, 0.0, 24.0, 2.0), 0.0);
+        assert_eq!(slider_value_at(8.0, 0.0, 216.0, 0.0, 24.0, 2.0), 0.0);
+        assert_eq!(slider_value_at(108.0, 0.0, 216.0, 0.0, 24.0, 2.0), 12.0);
+        assert_eq!(slider_value_at(208.0, 0.0, 216.0, 0.0, 24.0, 2.0), 24.0);
+        assert_eq!(slider_value_at(300.0, 0.0, 216.0, 0.0, 24.0, 2.0), 24.0);
+        // Step snapping for opacity (40..=100, step 5)
+        assert_eq!(slider_value_at(58.0, 0.0, 216.0, 40.0, 100.0, 5.0), 55.0);
     }
 }

@@ -9,6 +9,62 @@ pub enum Language {
     Vietnamese,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppStyle {
+    #[default]
+    Minimal,
+    Glass,
+    Metro,
+    Elevated,
+    Soft,
+    Contrast,
+}
+
+impl AppStyle {
+    pub const ALL: [AppStyle; 6] = [
+        AppStyle::Minimal,
+        AppStyle::Glass,
+        AppStyle::Metro,
+        AppStyle::Elevated,
+        AppStyle::Soft,
+        AppStyle::Contrast,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            AppStyle::Minimal => "Minimal",
+            AppStyle::Glass => "Glass",
+            AppStyle::Metro => "Metro",
+            AppStyle::Elevated => "Elevated",
+            AppStyle::Soft => "Soft",
+            AppStyle::Contrast => "Contrast",
+        }
+    }
+
+    pub fn default_radius(&self) -> u8 {
+        match self {
+            AppStyle::Minimal => 6,
+            AppStyle::Glass => 12,
+            AppStyle::Metro => 0,
+            AppStyle::Elevated => 12,
+            AppStyle::Soft => 18,
+            AppStyle::Contrast => 2,
+        }
+    }
+
+    pub fn default_opacity(&self) -> u8 {
+        match self {
+            AppStyle::Minimal => 100,
+            AppStyle::Glass => 78,
+            AppStyle::Metro => 100,
+            AppStyle::Elevated => 100,
+            AppStyle::Soft => 96,
+            AppStyle::Contrast => 100,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
     System,
@@ -111,7 +167,10 @@ impl SidebarMode {
     }
 }
 
-pub const ACCENT_PRESETS: [&str; 5] = ["indigo", "blue", "green", "rose", "amber"];
+pub const ACCENT_PRESETS: [&str; 20] = [
+    "red", "orange", "amber", "yellow", "lime", "green", "emerald", "teal", "cyan", "sky", "blue",
+    "indigo", "violet", "purple", "fuchsia", "pink", "rose", "slate", "zinc", "stone",
+];
 
 pub const MAX_CONCURRENT_DOWNLOADS: u8 = 4;
 pub const MIN_CONCURRENT_DOWNLOADS: u8 = 1;
@@ -120,6 +179,7 @@ pub const MIN_CONCURRENT_DOWNLOADS: u8 = 1;
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeMode,
+    pub style: AppStyle,
     pub channel: Channel,
     pub max_concurrent_downloads: u8,
     pub auto_check_updates: bool,
@@ -144,6 +204,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            style: AppStyle::Minimal,
             channel: Channel::Stable,
             max_concurrent_downloads: MAX_CONCURRENT_DOWNLOADS,
             auto_check_updates: true,

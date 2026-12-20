@@ -1,6 +1,38 @@
 use gpui::{hsla, px, Hsla, Pixels};
 
-use crate::services::settings::ThemeMode;
+use crate::services::settings::{AppStyle, ThemeMode};
+
+/// Centralized spacing tokens for modals, slideovers, and dialogs so sticky
+/// headers, scrollable bodies, and sticky footers always keep consistent padding.
+#[derive(Clone, Copy)]
+pub struct OverlayTokens {
+    pub panel_px: f32,
+    pub header_py: f32,
+    pub body_py: f32,
+    pub footer_py: f32,
+    pub content_gap: f32,
+}
+
+pub const OVERLAY: OverlayTokens = OverlayTokens {
+    panel_px: 20.,
+    header_py: 14.,
+    body_py: 16.,
+    footer_py: 12.,
+    content_gap: 12.,
+};
+
+/// Shared spacing scale used across components.
+#[derive(Clone, Copy)]
+pub struct Spacing;
+
+impl Spacing {
+    pub const XS: f32 = 4.;
+    pub const SM: f32 = 8.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const XL: f32 = 20.;
+    pub const XXL: f32 = 24.;
+}
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -23,6 +55,8 @@ pub struct Theme {
     pub scrim: Hsla,
     pub input_bg: Hsla,
     pub radius: f32,
+    pub style: AppStyle,
+    pub shadows_enabled: bool,
 }
 
 /// GPUI stores HSV/HSL components in 0..=1; pass degrees and percentages here.
@@ -63,6 +97,8 @@ impl Theme {
                 scrim: hsla_pct(240., 10., 2., 0.62),
                 input_bg: hsl(240., 10., 7.),
                 radius: 0.,
+                style: AppStyle::Minimal,
+                shadows_enabled: true,
             }
         } else {
             // Light: soft cool-gray canvas with frosted white tiles.
@@ -86,22 +122,147 @@ impl Theme {
                 scrim: hsla_pct(240., 20., 10., 0.28),
                 input_bg: hsl(0., 0., 100.),
                 radius: 0.,
+                style: AppStyle::Minimal,
+                shadows_enabled: true,
             }
         }
     }
 
+    /// Apply a visual style preset (Minimal, Glass, Metro, Elevated, Soft, Contrast).
+    /// Call before `with_radius` / `with_opacity` so user slider overrides still win.
+    pub fn with_style(mut self, style: AppStyle) -> Self {
+        self.style = style;
+        self.radius = style.default_radius() as f32;
+        match style {
+            AppStyle::Minimal => {
+                self.shadows_enabled = true;
+            }
+            AppStyle::Glass => {
+                self.shadows_enabled = true;
+                if self.dark {
+                    self.border = hsla_pct(0., 0., 100., 0.14);
+                    self.border_strong = hsla_pct(0., 0., 100., 0.26);
+                } else {
+                    self.border = hsla_pct(240., 20., 100., 0.65);
+                    self.border_strong = hsla_pct(240., 15., 30., 0.26);
+                }
+            }
+            AppStyle::Metro => {
+                // Strictly flat Windows Phone / Win8 look: sharp corners, no shadows, solid borders.
+                self.shadows_enabled = false;
+                if self.dark {
+                    self.bg = hsl(0., 0., 0.);
+                    self.panel = hsl(0., 0., 8.);
+                    self.surface = hsl(0., 0., 12.);
+                    self.surface_hover = hsl(0., 0., 18.);
+                    self.border = hsla_pct(0., 0., 100., 0.22);
+                    self.border_strong = hsla_pct(0., 0., 100., 0.40);
+                } else {
+                    self.bg = hsl(0., 0., 96.);
+                    self.panel = hsl(0., 0., 100.);
+                    self.surface = hsl(0., 0., 100.);
+                    self.surface_hover = hsl(0., 0., 91.);
+                    self.border = hsla_pct(0., 0., 0., 0.18);
+                    self.border_strong = hsla_pct(0., 0., 0., 0.36);
+                }
+            }
+            AppStyle::Elevated => {
+                // Card depth comes from soft shadows; borders stay subtle.
+                self.shadows_enabled = true;
+                if self.dark {
+                    self.border = hsla_pct(240., 10., 80., 0.07);
+                    self.border_strong = hsla_pct(240., 10., 80., 0.16);
+                } else {
+                    self.border = hsla_pct(240., 10., 20., 0.08);
+                    self.border_strong = hsla_pct(240., 10., 20., 0.16);
+                }
+            }
+            AppStyle::Soft => {
+                // Calm, low-contrast surfaces with generous rounding.
+                self.shadows_enabled = true;
+                if self.dark {
+                    self.bg = hsl(232., 16., 11.);
+                    self.panel = hsl(232., 15., 14.);
+                    self.surface = hsl(232., 14., 17.);
+                    self.surface_hover = hsl(232., 14., 22.);
+                    self.border = hsla_pct(232., 20., 80., 0.08);
+                    self.border_strong = hsla_pct(232., 20., 80., 0.18);
+                } else {
+                    self.bg = hsl(228., 25., 96.);
+                    self.panel = hsl(228., 30., 99.);
+                    self.surface = hsl(228., 30., 99.);
+                    self.surface_hover = hsl(228., 24., 94.);
+                    self.border = hsla_pct(228., 15., 40., 0.10);
+                    self.border_strong = hsla_pct(228., 15., 40., 0.20);
+                }
+            }
+            AppStyle::Contrast => {
+                // Maximum readability: pure black/white ground, crisp full-strength borders, no shadows.
+                self.shadows_enabled = false;
+                if self.dark {
+                    self.bg = hsl(0., 0., 0.);
+                    self.bg_alt = hsl(0., 0., 6.);
+                    self.panel = hsl(0., 0., 0.);
+                    self.surface = hsl(0., 0., 4.);
+                    self.surface_hover = hsl(0., 0., 16.);
+                    self.text = hsl(0., 0., 100.);
+                    self.muted = hsl(0., 0., 82.);
+                    self.border = hsl(0., 0., 70.);
+                    self.border_strong = hsl(0., 0., 100.);
+                } else {
+                    self.bg = hsl(0., 0., 100.);
+                    self.bg_alt = hsl(0., 0., 95.);
+                    self.panel = hsl(0., 0., 100.);
+                    self.surface = hsl(0., 0., 100.);
+                    self.surface_hover = hsl(0., 0., 90.);
+                    self.text = hsl(0., 0., 0.);
+                    self.muted = hsl(0., 0., 22.);
+                    self.border = hsl(0., 0., 35.);
+                    self.border_strong = hsl(0., 0., 0.);
+                }
+            }
+        }
+        self
+    }
+
     pub fn with_accent(mut self, preset: &str) -> Self {
+        // Tailwind CSS palette inspired (h, s, l_dark, l_light).
+        // Uses lighter shades on dark mode and deeper shades on light mode for contrast.
         let (h, s, l_dark, l_light) = match preset {
-            "blue" => (214., 85., 63., 54.),
-            "green" => (152., 50., 52., 40.),
-            "rose" => (340., 72., 64., 54.),
-            "amber" => (36., 92., 60., 44.),
-            _ => (235., 56., 62., 54.),
+            "red" => (0., 84., 65., 51.),
+            "orange" => (25., 95., 60., 48.),
+            "amber" => (38., 92., 58., 44.),
+            "yellow" => (45., 93., 55., 42.),
+            "lime" => (83., 78., 54., 38.),
+            "green" => (142., 69., 50., 36.),
+            "emerald" => (160., 72., 48., 35.),
+            "teal" => (173., 72., 46., 34.),
+            "cyan" => (189., 86., 49., 36.),
+            "sky" => (199., 89., 56., 43.),
+            "blue" => (217., 91., 63., 52.),
+            "violet" => (258., 89., 69., 58.),
+            "purple" => (271., 86., 68., 56.),
+            "fuchsia" => (292., 84., 64., 52.),
+            "pink" => (330., 81., 65., 52.),
+            "rose" => (350., 86., 65., 53.),
+            "slate" => (215., 20., 58., 36.),
+            "zinc" => (240., 6., 58., 34.),
+            "stone" => (25., 8., 58., 34.),
+            _ => (235., 76., 66., 54.), // indigo
         };
-        let l = if self.dark { l_dark } else { l_light };
-        let hover = if self.dark { l + 6. } else { l - 6. };
+        let l: f32 = if self.dark { l_dark } else { l_light };
+        let hover = if self.dark {
+            (l + 6.).min(92.)
+        } else {
+            (l - 6.).max(14.)
+        };
         self.accent = hsl(h, s, l);
         self.accent_hover = hsl(h, s, hover);
+        self.on_accent = if matches!(preset, "yellow" | "lime" | "amber") && self.dark {
+            hsl(240., 10., 8.)
+        } else {
+            hsl(0., 0., 100.)
+        };
         self
     }
 
@@ -190,5 +351,42 @@ mod tests {
         assert_eq!(solid.surface.a, 1.0);
         assert!((glass.surface.a - 0.8).abs() < 0.001);
         assert_eq!(glass.bg.a, 1.0);
+    }
+
+    #[test]
+    fn all_tailwind_accent_presets_produce_distinct_colors() {
+        use crate::services::settings::ACCENT_PRESETS;
+        let base = Theme::for_mode(ThemeMode::Dark, true);
+        let colors: Vec<_> = ACCENT_PRESETS
+            .iter()
+            .map(|p| base.with_accent(p).accent)
+            .collect();
+        for i in 0..colors.len() {
+            for j in (i + 1)..colors.len() {
+                assert_ne!(
+                    colors[i], colors[j],
+                    "presets {} and {} share the same color",
+                    ACCENT_PRESETS[i], ACCENT_PRESETS[j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn all_styles_apply_expected_defaults() {
+        for style in AppStyle::ALL {
+            let dark = Theme::for_mode(ThemeMode::Dark, true).with_style(style);
+            let light = Theme::for_mode(ThemeMode::Light, false).with_style(style);
+            assert_eq!(dark.style, style);
+            assert_eq!(light.style, style);
+            assert_eq!(dark.radius, style.default_radius() as f32);
+        }
+        let metro = Theme::for_mode(ThemeMode::Dark, true).with_style(AppStyle::Metro);
+        assert!(!metro.shadows_enabled);
+        assert_eq!(metro.r(12.), px(0.));
+
+        let contrast = Theme::for_mode(ThemeMode::Dark, true).with_style(AppStyle::Contrast);
+        assert!(!contrast.shadows_enabled);
+        assert_eq!(contrast.text.l, 1.0);
     }
 }

@@ -11,11 +11,15 @@ use crate::components::icons::{icon, Icon};
 use crate::components::input::{self, TextInput};
 use crate::components::theme::Theme;
 use crate::components::toast::{Toast, ToastKind};
-use crate::components::{card, dialog, popover, slideover, titlebar, toast, tooltip, widgets};
+use crate::components::{
+    alert, bento_grid, card, dialog, empty_state, form, grid_list, markdown, modal, page_header,
+    popover, row_actions, slideover, titlebar, toast, tooltip, tree_menu, typography,
+    view_mode_toggle, widgets,
+};
 use crate::services::account::AccountStore;
 use crate::services::resources::ResourceMonitor;
 use crate::services::settings::{
-    Channel, Language, Settings, SidebarMode, ThemeMode, UpdateProvider, ACCENT_PRESETS,
+    AppStyle, Channel, Language, Settings, SidebarMode, ThemeMode, UpdateProvider, ACCENT_PRESETS,
     MAX_CONCURRENT_DOWNLOADS, MIN_CONCURRENT_DOWNLOADS,
 };
 use crate::services::storage::{AppPaths, CleanupReport, StorageUsage};
@@ -98,9 +102,20 @@ enum DialogKind {
     ClearDownloadsFinished,
     InstallUpdate,
     Demo,
+    About,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocModalKind {
     Terms,
     Security,
-    About,
+}
+
+#[derive(Clone)]
+struct ActiveDocModal {
+    kind: DocModalKind,
+    fullscreen: bool,
+    scroll: ScrollHandle,
 }
 
 #[derive(Clone)]
@@ -199,9 +214,17 @@ pub struct AppView {
     pub(crate) close_hovered: bool,
     notified_downloads: std::collections::HashSet<u64>,
     dialog: Option<ActiveDialog>,
+    doc_modal: Option<ActiveDocModal>,
     slideover: Option<SlideoverKind>,
     settings_snapshot: Option<Settings>,
     popover_open: bool,
+    grid_demo_mode: view_mode_toggle::ViewMode,
+    grid_demo_sort: Option<(&'static str, grid_list::SortDirection)>,
+    grid_demo_selected: std::collections::HashSet<String>,
+    grid_demo_order: Vec<&'static str>,
+    tree_demo_nodes: Vec<tree_menu::TreeNode>,
+    tree_demo_expanded: std::collections::HashSet<String>,
+    tree_demo_selected: Option<String>,
     subscriptions: Vec<Subscription>,
     update_service: std::sync::Arc<UpdateService>,
     update_check_rx: Option<crossbeam::channel::Receiver<UpdateCheckResult>>,
@@ -438,9 +461,41 @@ impl AppView {
             window_maximized,
             close_hovered: false,
             dialog: None,
+            doc_modal: None,
             slideover: None,
             settings_snapshot: None,
             popover_open: false,
+            grid_demo_mode: view_mode_toggle::ViewMode::List,
+            grid_demo_sort: None,
+            grid_demo_selected: std::collections::HashSet::new(),
+            grid_demo_order: vec!["doc-1", "doc-2", "pkg-1", "pkg-2", "log-1"],
+            tree_demo_nodes: vec![
+                tree_menu::TreeNode::new("src", "src")
+                    .icon(Icon::FolderOpen)
+                    .children(vec![
+                        tree_menu::TreeNode::new("components", "components")
+                            .icon(Icon::Blocks)
+                            .children(vec![
+                                tree_menu::TreeNode::new("grid-list", "grid_list.rs")
+                                    .icon(Icon::FileText),
+                                tree_menu::TreeNode::new("tree-menu", "tree_menu.rs")
+                                    .icon(Icon::FileText),
+                                tree_menu::TreeNode::new("modal", "modal.rs").icon(Icon::FileText),
+                            ]),
+                        tree_menu::TreeNode::new("app", "app.rs").icon(Icon::FileText),
+                    ]),
+                tree_menu::TreeNode::new("docs", "docs")
+                    .icon(Icon::Book)
+                    .children(vec![
+                        tree_menu::TreeNode::new("terms", "TERMS.md").icon(Icon::FileText),
+                        tree_menu::TreeNode::new("security", "SECURITY.md").icon(Icon::Shield),
+                    ]),
+            ],
+            tree_demo_expanded: ["src", "components", "docs"]
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            tree_demo_selected: Some("grid-list".to_string()),
             subscriptions: Vec::new(),
             update_service,
             update_check_rx,
@@ -662,6 +717,7 @@ impl AppView {
 
     fn theme(&self) -> Theme {
         Theme::for_mode(self.settings.theme, self.system_dark)
+            .with_style(self.settings.style)
             .with_accent(&self.settings.accent_color)
             .with_radius(self.settings.border_radius as f32)
             .with_opacity(self.settings.ui_opacity as f32 / 100.)
@@ -802,7 +858,9 @@ impl AppView {
             self.close_command_palette(window, cx);
             return;
         }
-        if let Some(dialog) = &self.dialog {
+        if self.doc_modal.is_some() {
+            self.doc_modal = None;
+        } else if let Some(dialog) = &self.dialog {
             if dialog.busy {
                 return;
             }
@@ -1428,7 +1486,7 @@ impl AppView {
                     }
                 }
             },
-            DialogKind::Demo | DialogKind::Terms | DialogKind::Security | DialogKind::About => {
+            DialogKind::Demo | DialogKind::About => {
                 self.dialog = None;
             }
         }
@@ -1509,37 +1567,30 @@ impl AppView {
     }
 
     fn open_terms_dialog(&mut self, cx: &mut Context<Self>) {
-        let lang = self.settings.language;
-        self.dialog = Some(ActiveDialog {
-            kind: DialogKind::Terms,
-            spec: dialog::DialogSpec {
-                title: crate::i18n::t(lang, "terms.title").into(),
-                body: crate::i18n::t(lang, "terms.body").into(),
-                confirm_label: crate::i18n::t(lang, "common.ok").into(),
-                cancel_label: crate::i18n::t(lang, "common.cancel").into(),
-                destructive: false,
-            },
-            busy: false,
-            error: None,
+        self.dialog = None;
+        self.doc_modal = Some(ActiveDocModal {
+            kind: DocModalKind::Terms,
+            fullscreen: false,
+            scroll: ScrollHandle::new(),
         });
         cx.notify();
     }
 
     fn open_security_dialog(&mut self, cx: &mut Context<Self>) {
-        let lang = self.settings.language;
-        self.dialog = Some(ActiveDialog {
-            kind: DialogKind::Security,
-            spec: dialog::DialogSpec {
-                title: crate::i18n::t(lang, "security.title").into(),
-                body: crate::i18n::t(lang, "security.body").into(),
-                confirm_label: crate::i18n::t(lang, "common.ok").into(),
-                cancel_label: crate::i18n::t(lang, "common.cancel").into(),
-                destructive: false,
-            },
-            busy: false,
-            error: None,
+        self.dialog = None;
+        self.doc_modal = Some(ActiveDocModal {
+            kind: DocModalKind::Security,
+            fullscreen: false,
+            scroll: ScrollHandle::new(),
         });
         cx.notify();
+    }
+
+    fn toggle_doc_modal_fullscreen(&mut self, cx: &mut Context<Self>) {
+        if let Some(active) = &mut self.doc_modal {
+            active.fullscreen = !active.fullscreen;
+            cx.notify();
+        }
     }
 
     pub(crate) fn open_notifications_slideover(&mut self, cx: &mut Context<Self>) {
@@ -1722,6 +1773,18 @@ impl AppView {
             SidebarMode::Hidden => SidebarMode::Expanded,
         };
         self.set_sidebar_mode(next, cx);
+    }
+
+    fn set_app_style(&mut self, style: AppStyle, cx: &mut Context<Self>) {
+        if self.settings.style == style {
+            return;
+        }
+        self.settings.style = style;
+        self.settings.border_radius = style.default_radius();
+        self.settings.ui_opacity = style.default_opacity();
+        self.sync_input_theme(cx);
+        self.persist_settings();
+        cx.notify();
     }
 
     fn set_accent_color(&mut self, preset: &str, cx: &mut Context<Self>) {
@@ -2298,6 +2361,40 @@ impl Render for AppView {
                             .child(self.status_bar(&theme)),
                     ),
             );
+
+        if let Some(doc_modal) = self.doc_modal.clone() {
+            let lang = self.settings.language;
+            let (title, description, source) = match doc_modal.kind {
+                DocModalKind::Terms => (
+                    crate::i18n::t(lang, "terms.title"),
+                    crate::i18n::t(lang, "terms.description"),
+                    markdown::TERMS_MD,
+                ),
+                DocModalKind::Security => (
+                    crate::i18n::t(lang, "security.title"),
+                    crate::i18n::t(lang, "security.description"),
+                    markdown::SECURITY_MD,
+                ),
+            };
+            root = root.child(modal::overlay(
+                &theme,
+                lang,
+                title,
+                description,
+                doc_modal.fullscreen,
+                doc_modal.scroll,
+                markdown::render(source, &theme),
+                cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.toggle_doc_modal_fullscreen(cx);
+                }),
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_top_overlay(window, cx);
+                }),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_top_overlay(window, cx);
+                }),
+            ));
+        }
 
         if let Some(dialog) = self.dialog.clone() {
             root = root.child(dialog::overlay(
@@ -3843,40 +3940,50 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        widgets::secondary_button("settings-concurrency-dec", "-", &theme)
-                            .when(concurrency <= MIN_CONCURRENT_DOWNLOADS, |style| {
-                                style.opacity(0.5)
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.max_concurrent_downloads.saturating_sub(1);
-                                this.apply_max_downloads(next, cx);
-                            })),
-                    )
+                    .flex_col()
+                    .gap(px(6.))
+                    .w_full()
                     .child(
                         div()
-                            .min_w(px(110.))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(crate::i18n::t(lang, "settings.concurrency_value").replacen(
-                                "{}",
-                                &concurrency.to_string(),
-                                1,
-                            )),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(
+                                        crate::i18n::t(lang, "settings.concurrency_value")
+                                            .replacen("{}", &concurrency.to_string(), 1),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(format!(
+                                        "{MIN_CONCURRENT_DOWNLOADS}–{MAX_CONCURRENT_DOWNLOADS}"
+                                    )),
+                            ),
                     )
-                    .child(
-                        widgets::secondary_button("settings-concurrency-inc", "+", &theme)
-                            .when(concurrency >= MAX_CONCURRENT_DOWNLOADS, |style| {
-                                style.opacity(0.5)
-                            })
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.max_concurrent_downloads.saturating_add(1);
-                                this.apply_max_downloads(next, cx);
-                            })),
-                    ),
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-concurrency-slider",
+                            concurrency as f64,
+                            MIN_CONCURRENT_DOWNLOADS as f64,
+                            MAX_CONCURRENT_DOWNLOADS as f64,
+                            1.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = next.round() as u8;
+                                view.update(cx, |this, cx| {
+                                    this.apply_max_downloads(next, cx);
+                                });
+                            },
+                        )
+                    }),
             );
 
         let auto_check = self.settings.auto_check_updates;
@@ -3942,11 +4049,53 @@ impl AppView {
                     })),
             );
 
-        let accent_card = widgets::card(&theme)
+        let style_card = widgets::card(&theme)
             .child(heading(
-                crate::i18n::t(self.settings.language, "settings.accent"),
+                crate::i18n::t(lang, "settings.style"),
                 &theme,
             ))
+            .child(caption(
+                crate::i18n::t(lang, "settings.style_caption"),
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .children(AppStyle::ALL.iter().enumerate().map(|(index, style)| {
+                        let style = *style;
+                        segment_button(
+                            ("settings-style", index),
+                            style.label(),
+                            self.settings.style == style,
+                            &theme,
+                        )
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.set_app_style(style, cx);
+                        }))
+                    })),
+            );
+
+        let accent_card = widgets::card(&theme)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(heading(
+                        crate::i18n::t(self.settings.language, "settings.accent"),
+                        &theme,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent)
+                            .child(self.settings.accent_color.clone()),
+                    ),
+            )
             .child(caption(
                 crate::i18n::t(lang, "settings.accent_caption"),
                 &theme,
@@ -3955,26 +4104,29 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(6.))
                     .flex_wrap()
                     .children(ACCENT_PRESETS.iter().enumerate().map(|(index, preset)| {
                         let preset = *preset;
                         let selected = self.settings.accent_color == preset;
-                        div()
-                            .id(("settings-accent", index))
-                            .role(Role::Button)
-                            .aria_label(preset)
-                            .aria_selected(selected)
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(theme.r(999.))
-                            .bg(theme.with_accent(preset).accent)
-                            .cursor_pointer()
-                            .border_2()
-                            .border_color(if selected { theme.text } else { theme.border })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.set_accent_color(preset, cx);
-                            }))
+                        tooltip::attach(
+                            div()
+                                .id(("settings-accent", index))
+                                .role(Role::Button)
+                                .aria_label(preset)
+                                .aria_selected(selected)
+                                .w(px(24.))
+                                .h(px(24.))
+                                .rounded(theme.r(999.))
+                                .bg(theme.with_accent(preset).accent)
+                                .cursor_pointer()
+                                .border_2()
+                                .border_color(if selected { theme.text } else { theme.border })
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    this.set_accent_color(preset, cx);
+                                })),
+                            preset,
+                        )
                     })),
             );
 
@@ -3991,31 +4143,45 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        widgets::secondary_button("settings-radius-dec", "-", &theme)
-                            .when(radius == 0, |style| style.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.border_radius.saturating_sub(2);
-                                this.set_border_radius(next, cx);
-                            })),
-                    )
+                    .flex_col()
+                    .gap(px(6.))
+                    .w_full()
                     .child(
                         div()
-                            .min_w(px(60.))
-                            .text_size(px(13.))
-                            .text_color(theme.text)
-                            .child(format!("{radius}px")),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(format!("{radius}px")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child("0–24px"),
+                            ),
                     )
-                    .child(
-                        widgets::secondary_button("settings-radius-inc", "+", &theme)
-                            .when(radius >= 24, |style| style.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.border_radius.saturating_add(2);
-                                this.set_border_radius(next, cx);
-                            })),
-                    ),
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-radius-slider",
+                            radius as f64,
+                            0.0,
+                            24.0,
+                            2.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = next.round() as u8;
+                                view.update(cx, |this, cx| {
+                                    this.set_border_radius(next, cx);
+                                });
+                            },
+                        )
+                    }),
             );
 
         let opacity = self.settings.ui_opacity;
@@ -4031,31 +4197,45 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(
-                        widgets::secondary_button("settings-opacity-dec", "-", &theme)
-                            .when(opacity <= 40, |style| style.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.ui_opacity.saturating_sub(5).max(40);
-                                this.set_ui_opacity(next, cx);
-                            })),
-                    )
+                    .flex_col()
+                    .gap(px(6.))
+                    .w_full()
                     .child(
                         div()
-                            .min_w(px(60.))
-                            .text_size(px(13.))
-                            .text_color(theme.text)
-                            .child(format!("{opacity}%")),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text)
+                                    .child(format!("{opacity}%")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child("40–100%"),
+                            ),
                     )
-                    .child(
-                        widgets::secondary_button("settings-opacity-inc", "+", &theme)
-                            .when(opacity >= 100, |style| style.opacity(0.5))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                let next = this.settings.ui_opacity.saturating_add(5).min(100);
-                                this.set_ui_opacity(next, cx);
-                            })),
-                    ),
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-opacity-slider",
+                            opacity as f64,
+                            40.0,
+                            100.0,
+                            5.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = next.round() as u8;
+                                view.update(cx, |this, cx| {
+                                    this.set_ui_opacity(next, cx);
+                                });
+                            },
+                        )
+                    }),
             );
 
         let storage_fields_card = widgets::card(&theme)
@@ -4070,165 +4250,137 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .flex_wrap()
-                    .child(caption(
-                        crate::i18n::t(lang, "settings.cache_quota"),
-                        &theme,
-                    ))
+                    .flex_col()
+                    .gap(px(4.))
+                    .w_full()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .child(
-                                widgets::secondary_button("settings-quota-dec", "-", &theme)
-                                    .when(self.settings.cache_quota_mb <= 1, |s| s.opacity(0.5))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next =
-                                            this.settings.cache_quota_mb.saturating_sub(64).max(1);
-                                        if this.settings.cache_quota_mb != next {
-                                            this.settings.cache_quota_mb = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
+                            .justify_between()
+                            .child(caption(
+                                crate::i18n::t(lang, "settings.cache_quota"),
+                                &theme,
+                            ))
                             .child(
                                 div()
-                                    .min_w(px(64.))
                                     .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child(format!("{} MB", self.settings.cache_quota_mb)),
-                            )
-                            .child(
-                                widgets::secondary_button("settings-quota-inc", "+", &theme)
-                                    .when(self.settings.cache_quota_mb >= 100_000, |s| {
-                                        s.opacity(0.5)
-                                    })
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next = this
-                                            .settings
-                                            .cache_quota_mb
-                                            .saturating_add(64)
-                                            .min(100_000);
-                                        if this.settings.cache_quota_mb != next {
-                                            this.settings.cache_quota_mb = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
                             ),
-                    ),
+                    )
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-quota-slider",
+                            self.settings.cache_quota_mb as f64,
+                            64.0,
+                            4096.0,
+                            64.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = (next.round() as u64).clamp(64, 4096);
+                                view.update(cx, |this, cx| {
+                                    if this.settings.cache_quota_mb != next {
+                                        this.settings.cache_quota_mb = next;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .flex_wrap()
-                    .child(caption(
-                        crate::i18n::t(lang, "settings.logs_max_files"),
-                        &theme,
-                    ))
+                    .flex_col()
+                    .gap(px(4.))
+                    .w_full()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .child(
-                                widgets::secondary_button("settings-logfiles-dec", "-", &theme)
-                                    .when(self.settings.logs_max_files <= 1, |s| s.opacity(0.5))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next =
-                                            this.settings.logs_max_files.saturating_sub(1).max(1);
-                                        if this.settings.logs_max_files != next {
-                                            this.settings.logs_max_files = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
+                            .justify_between()
+                            .child(caption(
+                                crate::i18n::t(lang, "settings.logs_max_files"),
+                                &theme,
+                            ))
                             .child(
                                 div()
-                                    .min_w(px(64.))
                                     .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child(self.settings.logs_max_files.to_string()),
-                            )
-                            .child(
-                                widgets::secondary_button("settings-logfiles-inc", "+", &theme)
-                                    .when(self.settings.logs_max_files >= 100, |s| s.opacity(0.5))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next =
-                                            this.settings.logs_max_files.saturating_add(1).min(100);
-                                        if this.settings.logs_max_files != next {
-                                            this.settings.logs_max_files = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
                             ),
-                    ),
+                    )
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-logfiles-slider",
+                            self.settings.logs_max_files as f64,
+                            1.0,
+                            100.0,
+                            1.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = (next.round() as u32).clamp(1, 100);
+                                view.update(cx, |this, cx| {
+                                    if this.settings.logs_max_files != next {
+                                        this.settings.logs_max_files = next;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(10.))
-                    .flex_wrap()
-                    .child(caption(
-                        crate::i18n::t(lang, "settings.logs_max_file_mb"),
-                        &theme,
-                    ))
+                    .flex_col()
+                    .gap(px(4.))
+                    .w_full()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
-                            .child(
-                                widgets::secondary_button("settings-logsize-dec", "-", &theme)
-                                    .when(self.settings.logs_max_file_mb <= 1, |s| s.opacity(0.5))
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next =
-                                            this.settings.logs_max_file_mb.saturating_sub(1).max(1);
-                                        if this.settings.logs_max_file_mb != next {
-                                            this.settings.logs_max_file_mb = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
+                            .justify_between()
+                            .child(caption(
+                                crate::i18n::t(lang, "settings.logs_max_file_mb"),
+                                &theme,
+                            ))
                             .child(
                                 div()
-                                    .min_w(px(64.))
                                     .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
                                     .child(format!("{} MB", self.settings.logs_max_file_mb)),
-                            )
-                            .child(
-                                widgets::secondary_button("settings-logsize-inc", "+", &theme)
-                                    .when(self.settings.logs_max_file_mb >= 1024, |s| {
-                                        s.opacity(0.5)
-                                    })
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                        let next = this
-                                            .settings
-                                            .logs_max_file_mb
-                                            .saturating_add(1)
-                                            .min(1024);
-                                        if this.settings.logs_max_file_mb != next {
-                                            this.settings.logs_max_file_mb = next;
-                                            this.persist_settings();
-                                            cx.notify();
-                                        }
-                                    })),
                             ),
-                    ),
+                    )
+                    .child({
+                        let view = cx.entity().clone();
+                        widgets::slider(
+                            "settings-logsize-slider",
+                            self.settings.logs_max_file_mb as f64,
+                            1.0,
+                            1024.0,
+                            1.0,
+                            &theme,
+                            move |next, _window, cx| {
+                                let next = (next.round() as u64).clamp(1, 1024);
+                                view.update(cx, |this, cx| {
+                                    if this.settings.logs_max_file_mb != next {
+                                        this.settings.logs_max_file_mb = next;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        )
+                    }),
             );
 
         let paths_card = widgets::card(&theme)
@@ -4314,6 +4466,7 @@ impl AppView {
             .child(concurrency_card)
             .child(switches_card)
             .child(sidebar_card)
+            .child(style_card)
             .child(accent_card)
             .child(radius_card)
             .child(opacity_card)
@@ -5615,10 +5768,362 @@ impl AppView {
                     )
             });
 
+        let grid_demo_card = {
+            let catalog = [
+                ("doc-1", "TERMS.md", "Document", 4_200u64, "Ready"),
+                ("doc-2", "SECURITY.md", "Document", 3_800u64, "Ready"),
+                ("pkg-1", "tm-gpui-0.1.0.exe", "Installer", 14_500_000u64, "Signed"),
+                ("pkg-2", "update-manifest.json", "Metadata", 1_120u64, "Verified"),
+                ("log-1", "runtime-2026-12.log", "Log", 28_400u64, "Active"),
+            ];
+            let mut rows: Vec<_> = self
+                .grid_demo_order
+                .iter()
+                .filter_map(|id| catalog.iter().copied().find(|row| row.0 == *id))
+                .collect();
+            let sort_col = self.grid_demo_sort.map(|(k, _)| k);
+            let sort_dir = self
+                .grid_demo_sort
+                .map(|(_, d)| d)
+                .unwrap_or(grid_list::SortDirection::None);
+            if let Some(col) = sort_col {
+                if sort_dir != grid_list::SortDirection::None {
+                    rows.sort_by(|a, b| {
+                        let ord = match col {
+                            "name" => a.1.cmp(b.1),
+                            "kind" => a.2.cmp(b.2),
+                            "size" => a.3.cmp(&b.3),
+                            _ => a.4.cmp(b.4),
+                        };
+                        if sort_dir == grid_list::SortDirection::Desc {
+                            ord.reverse()
+                        } else {
+                            ord
+                        }
+                    });
+                }
+            }
+            let dir_for = |key: &'static str| {
+                if sort_col == Some(key) {
+                    sort_dir
+                } else {
+                    grid_list::SortDirection::None
+                }
+            };
+            let columns = vec![
+                grid_list::GridColumn::new("name", "Name").sortable(dir_for("name")),
+                grid_list::GridColumn::new("kind", "Type")
+                    .width(100.)
+                    .sortable(dir_for("kind")),
+                grid_list::GridColumn::new("size", "Size")
+                    .width(96.)
+                    .sortable(dir_for("size")),
+                grid_list::GridColumn::new("status", "Status").width(90.),
+            ];
+            let items: Vec<grid_list::GridListItem> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(row_idx, (id, name, kind, size_b, status))| {
+                    let selected = self.grid_demo_selected.contains(id);
+                    let id_s: SharedString = id.into();
+                    grid_list::GridListItem {
+                        id: id_s,
+                        drag_label: name.into(),
+                        selected,
+                        cells: vec![
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text)
+                                .child(name)
+                                .into_any_element(),
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted)
+                                .child(kind)
+                                .into_any_element(),
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted)
+                                .child(widgets::format_bytes(size_b))
+                                .into_any_element(),
+                            widgets::badge(status, theme.accent, theme.accent_soft(), &theme)
+                                .into_any_element(),
+                        ],
+                        card: div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted)
+                                    .child(format!("{kind} · {}", widgets::format_bytes(size_b))),
+                            )
+                            .child(widgets::badge(
+                                status,
+                                theme.accent,
+                                theme.accent_soft(),
+                                &theme,
+                            ))
+                            .into_any_element(),
+                        actions: Some(
+                            row_actions::bar(vec![
+                                widgets::icon_button(
+                                    ("grid-demo-copy", row_idx),
+                                    Icon::Copy,
+                                    "Copy",
+                                    &theme,
+                                )
+                                .into_any_element(),
+                            ])
+                            .into_any_element(),
+                        ),
+                    }
+                })
+                .collect();
+            let mut props =
+                grid_list::GridListProps::new("showcase-grid-list", columns, items);
+            props.view_mode = self.grid_demo_mode;
+            props.selectable = true;
+            props.draggable = true;
+            props.grid_columns = 3;
+
+            let entity_mode = cx.entity().clone();
+            let entity_sort = cx.entity().clone();
+            let entity_all = cx.entity().clone();
+            let entity_item = cx.entity().clone();
+            let entity_reorder = cx.entity().clone();
+            let entity_ctx = cx.entity().clone();
+            widgets::card(&theme)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(heading("GridList (List / Grid / DnD / Context Menu)", &theme))
+                                .child(caption(
+                                    "Drag grip handles to reorder, sort by column, right-click any row/card.",
+                                    &theme,
+                                )),
+                        )
+                        .child(view_mode_toggle::render(
+                            "showcase-view-toggle",
+                            self.grid_demo_mode,
+                            &theme,
+                            move |mode, _w, cx| {
+                                entity_mode.update(cx, |this, cx| {
+                                    this.grid_demo_mode = mode;
+                                    cx.notify();
+                                });
+                            },
+                        )),
+                )
+                .child(grid_list::render(
+                    props,
+                    &theme,
+                    grid_list::GridListCallbacks {
+                        on_sort: Some(std::rc::Rc::new(move |key, _w, cx| {
+                            entity_sort.update(cx, |this, cx| {
+                                let next = match this.grid_demo_sort {
+                                    Some((cur, d)) if cur == key => d.next(),
+                                    _ => grid_list::SortDirection::Asc,
+                                };
+                                this.grid_demo_sort = if next == grid_list::SortDirection::None {
+                                    None
+                                } else {
+                                    Some((key, next))
+                                };
+                                cx.notify();
+                            });
+                        })),
+                        on_toggle_all: Some(std::rc::Rc::new(move |select_all, _w, cx| {
+                            entity_all.update(cx, |this, cx| {
+                                if select_all {
+                                    for id in this.grid_demo_order.clone() {
+                                        this.grid_demo_selected.insert(id.to_string());
+                                    }
+                                } else {
+                                    this.grid_demo_selected.clear();
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_toggle_item: Some(std::rc::Rc::new(move |id, _w, cx| {
+                            entity_item.update(cx, |this, cx| {
+                                let key = id.to_string();
+                                if !this.grid_demo_selected.remove(&key) {
+                                    this.grid_demo_selected.insert(key);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_reorder: Some(std::rc::Rc::new(move |from, to, _w, cx| {
+                            entity_reorder.update(cx, |this, cx| {
+                                if grid_list::reorder_by_id(
+                                    &mut this.grid_demo_order,
+                                    from.as_ref(),
+                                    to.as_ref(),
+                                    |s| s,
+                                ) {
+                                    this.grid_demo_sort = None;
+                                    cx.notify();
+                                }
+                            });
+                        })),
+                        on_context_menu: Some(std::rc::Rc::new(move |id, pos, _w, cx| {
+                            entity_ctx.update(cx, |this, cx| {
+                                this.context_menu = Some(pos);
+                                this.push_toast(
+                                    ToastKind::Info,
+                                    format!("Context menu: {id}"),
+                                );
+                                cx.notify();
+                            });
+                        })),
+                    },
+                ))
+        };
+
+        let tree_demo_card = {
+            let entity_sel = cx.entity().clone();
+            let entity_exp = cx.entity().clone();
+            let entity_move = cx.entity().clone();
+            let entity_ctx = cx.entity().clone();
+            widgets::card(&theme)
+                .child(heading("TreeMenu (Drag & Drop Reorder)", &theme))
+                .child(caption(
+                    "Expand/collapse folders, click to select, drag grip handles to reorder, right-click for menu.",
+                    &theme,
+                ))
+                .child(tree_menu::render(
+                    "showcase-tree-menu",
+                    &self.tree_demo_nodes,
+                    &self.tree_demo_expanded,
+                    self.tree_demo_selected.as_deref(),
+                    true,
+                    &theme,
+                    tree_menu::TreeMenuCallbacks {
+                        on_select: Some(std::rc::Rc::new(move |id, _w, cx| {
+                            entity_sel.update(cx, |this, cx| {
+                                this.tree_demo_selected = Some(id);
+                                cx.notify();
+                            });
+                        })),
+                        on_toggle_expand: Some(std::rc::Rc::new(move |id, _w, cx| {
+                            entity_exp.update(cx, |this, cx| {
+                                if !this.tree_demo_expanded.remove(&id) {
+                                    this.tree_demo_expanded.insert(id);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_move: Some(std::rc::Rc::new(move |from, to, _w, cx| {
+                            entity_move.update(cx, |this, cx| {
+                                if tree_menu::move_node(&mut this.tree_demo_nodes, &from, &to, false) {
+                                    cx.notify();
+                                }
+                            });
+                        })),
+                        on_context_menu: Some(std::rc::Rc::new(move |id, pos, _w, cx| {
+                            entity_ctx.update(cx, |this, cx| {
+                                this.context_menu = Some(pos);
+                                this.push_toast(
+                                    ToastKind::Info,
+                                    format!("Tree menu: {id}"),
+                                );
+                                cx.notify();
+                            });
+                        })),
+                    },
+                ))
+        };
+
+        let alerts_demo_card = widgets::card(&theme)
+            .child(heading("Alerts & Empty State", &theme))
+            .child(alert::banner(
+                alert::AlertKind::Info,
+                Some("Info".into()),
+                "Visual style, accent color and overlay tokens are shared across all components.",
+                &theme,
+            ))
+            .child(alert::banner(
+                alert::AlertKind::Success,
+                Some("Success".into()),
+                "Ed25519 manifest signature verified successfully.",
+                &theme,
+            ))
+            .child(alert::banner(
+                alert::AlertKind::Warning,
+                Some("Warning".into()),
+                "Cache usage is approaching the configured quota.",
+                &theme,
+            ))
+            .child(alert::banner(
+                alert::AlertKind::Danger,
+                Some("Danger".into()),
+                "Could not verify the downloaded package hash.",
+                &theme,
+            ))
+            .child(empty_state::view(
+                Icon::Package,
+                "No items yet",
+                "Reuse empty_state::view across downloads, tasks and notifications.",
+                None,
+                &theme,
+            ));
+
+        let bento_demo_card = widgets::card(&theme)
+            .child(heading("BentoGrid", &theme))
+            .child(caption(
+                "Equal-width card grid with automatic row spacers.",
+                &theme,
+            ))
+            .child(bento_grid::render(
+                3,
+                vec![
+                    widgets::card(&theme)
+                        .child(heading("6 Visual Styles", &theme))
+                        .child(caption("Minimal, Glass, Metro, Elevated, Soft, Contrast.", &theme))
+                        .into_any_element(),
+                    widgets::card(&theme)
+                        .child(heading("20 Tailwind Colors", &theme))
+                        .child(caption("Red through Rose plus Slate, Zinc and Stone.", &theme))
+                        .into_any_element(),
+                    widgets::card(&theme)
+                        .child(heading("Overlay Tokens", &theme))
+                        .child(caption("Sticky header, scrollable body and sticky footer.", &theme))
+                        .into_any_element(),
+                ],
+            ));
+
         div()
             .flex()
             .flex_col()
             .gap(px(16.))
+            .child(page_header::render(
+                crate::i18n::t(lang, "nav.components"),
+                Some("Reusable GPUI components, styles and layout primitives.".into()),
+                &theme,
+                None,
+            ))
+            .child(grid_demo_card)
+            .child(tree_demo_card)
+            .child(alerts_demo_card)
+            .child(bento_demo_card)
             .child(buttons_card)
             .child(badges_card)
             .child(state_card)
@@ -6284,21 +6789,11 @@ impl AppView {
 }
 
 fn heading(text: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
-    div()
-        .w_full()
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text)
-        .child(text.into())
+    typography::heading(text, theme)
 }
 
 fn caption(text: impl Into<SharedString>, theme: &Theme) -> impl IntoElement {
-    div()
-        .w_full()
-        .text_size(px(11.))
-        .line_height(px(16.))
-        .text_color(theme.muted)
-        .child(text.into())
+    typography::caption(text, theme)
 }
 
 fn palette_item(
@@ -6436,40 +6931,7 @@ fn segment_button(
     active: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let theme = *theme;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_selected(active)
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(theme.r(8.))
-        .border_1()
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .cursor_pointer()
-        .when(active, |style| {
-            style
-                .bg(theme.accent)
-                .border_color(theme.accent)
-                .text_color(theme.on_accent)
-                .hover(move |style| {
-                    style
-                        .bg(theme.accent_hover)
-                        .border_color(theme.accent_hover)
-                })
-        })
-        .when(!active, |style| {
-            style
-                .bg(theme.surface)
-                .border_color(theme.border_strong)
-                .text_color(theme.text)
-                .hover(move |style| style.bg(theme.surface_hover))
-        })
-        .child(label.into())
+    form::segment_button(id, label, active, theme)
 }
 
 fn setting_switch_row(

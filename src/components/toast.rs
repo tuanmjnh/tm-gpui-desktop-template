@@ -2,8 +2,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{deferred, div, prelude::*, px, App, SharedString, Window};
 
+use super::icons::Icon;
 use super::theme::Theme;
-use super::widgets::ghost_button;
+use super::widgets::icon_button;
 use crate::i18n::t;
 use crate::services::settings::Language;
 
@@ -81,7 +82,7 @@ pub fn stack(
                     .bg(theme.surface)
                     .border_1()
                     .border_color(color)
-                    .shadow_lg()
+                    .when(theme.shadows_enabled, |s| s.shadow_lg())
                     .flex()
                     .items_center()
                     .justify_between()
@@ -90,6 +91,7 @@ pub fn stack(
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
                             .gap(px(2.))
                             .min_w(px(0.))
                             .child(
@@ -106,11 +108,13 @@ pub fn stack(
                             ),
                     )
                     .child(
-                        ghost_button(
+                        icon_button(
                             ("toast-dismiss", toast_id as usize),
+                            Icon::X,
                             crate::i18n::t(lang, "common.dismiss"),
                             &theme,
                         )
+                        .flex_none()
                         .on_click(move |_, window, cx| dismiss(toast_id, window, cx)),
                     )
             })),

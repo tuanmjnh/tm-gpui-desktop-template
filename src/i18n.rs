@@ -62,6 +62,8 @@ const ENTRIES: &[(&str, &str, &str)] = &[
     ("sidebar.expanded", "Expanded", "Mở rộng"),
     ("sidebar.rail", "Rail", "Thu gọn"),
     ("sidebar.hidden", "Hidden", "Ẩn"),
+    ("settings.style", "Visual style", "Phong cách giao diện"),
+    ("settings.style_caption", "Switch between flat Metro, translucent Glass, Minimal, Elevated, Soft and Contrast.", "Chuyển đổi giữa Metro phẳng, Glass trong mờ, Minimal, Elevated, Soft và Contrast."),
     ("settings.accent", "Accent color", "Màu nhấn"),
     ("settings.radius", "Corner radius", "Bán kính bo góc"),
     ("settings.opacity", "Surface opacity", "Độ trong suốt bề mặt"),
@@ -81,6 +83,8 @@ const ENTRIES: &[(&str, &str, &str)] = &[
     ("common.yes", "Yes", "Có"),
     ("common.no", "No", "Không"),
     // About / Terms / Security dialogs
+    ("doc.fullscreen", "Fullscreen", "Toàn màn hình"),
+    ("doc.exit_fullscreen", "Exit fullscreen", "Thoát toàn màn hình"),
     ("about.title", "About", "Giới thiệu"),
     ("about.description", "Project information, technology and license.", "Thông tin dự án, công nghệ và giấy phép."),
     ("about.license", "MIT License", "Giấy phép MIT"),
