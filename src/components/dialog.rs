@@ -1,0 +1,139 @@
+use std::rc::Rc;
+
+use gpui::{
+    deferred, div, prelude::*, px, App, ClickEvent, FontWeight, MouseButton, MouseDownEvent,
+    SharedString, Window,
+};
+
+use super::theme::Theme;
+use super::widgets::{button, danger_button, ghost_button, secondary_button};
+use crate::i18n::t;
+use crate::services::settings::Language;
+
+#[derive(Clone)]
+pub struct DialogSpec {
+    pub title: SharedString,
+    pub body: SharedString,
+    pub confirm_label: SharedString,
+    pub cancel_label: SharedString,
+    pub destructive: bool,
+}
+
+/// Full-window modal layer. The backdrop click and the cancel button call
+/// `on_close`; `Escape` is bound by the app shell. GPUI 0.3.0 has no focus
+/// trap, so keyboard focus is not contained inside the dialog.
+#[allow(clippy::too_many_arguments)]
+pub fn overlay(
+    theme: &Theme,
+    lang: Language,
+    spec: DialogSpec,
+    busy: bool,
+    error: Option<SharedString>,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_backdrop: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let theme = *theme;
+    let spec_for_confirm = spec.clone();
+    let on_close = Rc::new(on_close);
+    let close_for_header = {
+        let on_close = on_close.clone();
+        move |event: &ClickEvent, window: &mut Window, cx: &mut App| on_close(event, window, cx)
+    };
+    let close_for_cancel =
+        move |event: &ClickEvent, window: &mut Window, cx: &mut App| on_close(event, window, cx);
+    deferred(
+        div()
+            .id("app-dialog-backdrop")
+            .role(gpui::Role::Dialog)
+            .aria_label(spec.title.clone())
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.scrim)
+            .on_mouse_down(MouseButton::Left, on_backdrop)
+            .child(
+                div()
+                    .id("app-dialog-card")
+                    .w(px(440.))
+                    .max_w(px(560.))
+                    .p(px(20.))
+                    .rounded(theme.r(14.))
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border_strong)
+                    .shadow_lg()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child(spec.title.clone()),
+                            )
+                            .child(
+                                ghost_button("dialog-close", t(lang, "common.close"), &theme)
+                                    .on_click(close_for_header),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(theme.muted)
+                            .child(spec.body.clone()),
+                    )
+                    .when_some(error, |this, error| {
+                        this.child(
+                            div()
+                                .p(px(8.))
+                                .rounded(theme.r(8.))
+                                .bg(theme.danger_bg())
+                                .text_color(theme.danger)
+                                .text_size(px(11.))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                secondary_button(
+                                    "dialog-cancel",
+                                    spec.cancel_label.clone(),
+                                    &theme,
+                                )
+                                .when(!busy, |s| s.on_click(close_for_cancel)),
+                            )
+                            .child({
+                                let label = if busy {
+                                    SharedString::from(t(lang, "common.working"))
+                                } else {
+                                    spec_for_confirm.confirm_label.clone()
+                                };
+                                if spec_for_confirm.destructive {
+                                    danger_button("dialog-confirm", label, &theme)
+                                } else {
+                                    button("dialog-confirm", label, &theme)
+                                }
+                                .when(!busy, |s| s.on_click(on_confirm))
+                                .when(busy, |s| s.opacity(0.6))
+                            }),
+                    ),
+            ),
+    )
+    .with_priority(1000)
+}
