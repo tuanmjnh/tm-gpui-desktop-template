@@ -12,8 +12,8 @@ use crate::components::input::{self, TextInput};
 use crate::components::theme::Theme;
 use crate::components::toast::{Toast, ToastKind};
 use crate::components::{
-    alert, bento_grid, card, dialog, empty_state, form, grid_list, markdown, modal, page_header,
-    popover, row_actions, slideover, titlebar, toast, tooltip, tree_menu, typography,
+    alert, base_page, bento_grid, breadcrumb, card, dialog, empty_state, form, grid_list, markdown,
+    modal, popover, row_actions, slideover, titlebar, toast, tooltip, tree_menu, typography,
     view_mode_toggle, widgets,
 };
 use crate::services::account::AccountStore;
@@ -58,6 +58,92 @@ actions!(
         OpenCommandPalette,
     ]
 );
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComponentPage {
+    Actions,
+    Forms,
+    Data,
+    Feedback,
+    Overlays,
+}
+
+impl ComponentPage {
+    fn label_key(self) -> &'static str {
+        match self {
+            ComponentPage::Actions => "comp.page.actions",
+            ComponentPage::Forms => "comp.page.forms",
+            ComponentPage::Data => "comp.page.data",
+            ComponentPage::Feedback => "comp.page.feedback",
+            ComponentPage::Overlays => "comp.page.overlays",
+        }
+    }
+
+    fn desc_key(self) -> &'static str {
+        match self {
+            ComponentPage::Actions => "comp.page.actions_desc",
+            ComponentPage::Forms => "comp.page.forms_desc",
+            ComponentPage::Data => "comp.page.data_desc",
+            ComponentPage::Feedback => "comp.page.feedback_desc",
+            ComponentPage::Overlays => "comp.page.overlays_desc",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            ComponentPage::Actions => Icon::Palette,
+            ComponentPage::Forms => Icon::Wrench,
+            ComponentPage::Data => Icon::LayoutGrid,
+            ComponentPage::Feedback => Icon::Info,
+            ComponentPage::Overlays => Icon::PanelLeft,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavTarget {
+    Screen(Screen),
+    Component(ComponentPage),
+}
+
+struct NavGroup {
+    title_key: &'static str,
+    icon: Icon,
+    items: &'static [NavTarget],
+}
+
+const NAV_GROUPS: [NavGroup; 4] = [
+    NavGroup {
+        title_key: "nav.group.home",
+        icon: Icon::House,
+        items: &[NavTarget::Screen(Screen::Overview)],
+    },
+    NavGroup {
+        title_key: "nav.group.workspace",
+        icon: Icon::Download,
+        items: &[
+            NavTarget::Screen(Screen::Downloads),
+            NavTarget::Screen(Screen::Updates),
+            NavTarget::Screen(Screen::Resources),
+        ],
+    },
+    NavGroup {
+        title_key: "nav.group.components",
+        icon: Icon::Blocks,
+        items: &[
+            NavTarget::Component(ComponentPage::Actions),
+            NavTarget::Component(ComponentPage::Forms),
+            NavTarget::Component(ComponentPage::Data),
+            NavTarget::Component(ComponentPage::Feedback),
+            NavTarget::Component(ComponentPage::Overlays),
+        ],
+    },
+    NavGroup {
+        title_key: "nav.group.system",
+        icon: Icon::Settings,
+        items: &[NavTarget::Screen(Screen::Settings)],
+    },
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Screen {
@@ -225,6 +311,9 @@ pub struct AppView {
     tree_demo_nodes: Vec<tree_menu::TreeNode>,
     tree_demo_expanded: std::collections::HashSet<String>,
     tree_demo_selected: Option<String>,
+    component_page: ComponentPage,
+    open_rail_group: Option<usize>,
+    sidebar_scroll: ScrollHandle,
     subscriptions: Vec<Subscription>,
     update_service: std::sync::Arc<UpdateService>,
     update_check_rx: Option<crossbeam::channel::Receiver<UpdateCheckResult>>,
@@ -496,6 +585,9 @@ impl AppView {
                 .map(String::from)
                 .collect(),
             tree_demo_selected: Some("grid-list".to_string()),
+            component_page: ComponentPage::Data,
+            open_rail_group: None,
+            sidebar_scroll: ScrollHandle::new(),
             subscriptions: Vec::new(),
             update_service,
             update_check_rx,
@@ -846,6 +938,11 @@ impl AppView {
     fn close_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.title_menu.is_some() {
             self.title_menu = None;
+            cx.notify();
+            return;
+        }
+        if self.open_rail_group.is_some() {
+            self.open_rail_group = None;
             cx.notify();
             return;
         }
@@ -2493,166 +2590,121 @@ impl Render for AppView {
 }
 
 impl AppView {
+    fn dismiss_nav_popover(&mut self, cx: &mut Context<Self>) {
+        if self.open_rail_group.is_some() {
+            self.open_rail_group = None;
+            cx.notify();
+        }
+    }
+
+    fn toggle_rail_group(&mut self, group_idx: usize, cx: &mut Context<Self>) {
+        self.open_rail_group = if self.open_rail_group == Some(group_idx) {
+            None
+        } else {
+            Some(group_idx)
+        };
+        cx.notify();
+    }
+
+    fn go_to_component(&mut self, page: ComponentPage, cx: &mut Context<Self>) {
+        self.screen = Screen::Components;
+        self.component_page = page;
+        self.open_rail_group = None;
+        self.content_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = *theme;
         let lang = self.settings.language;
         let rail = self.settings.sidebar_mode == SidebarMode::Rail;
-        let sidebar_pad = if rail { 8. } else { 12. };
-        div()
-            .w(px(if rail { 64. } else { 224. }))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme.panel)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .p(px(sidebar_pad))
-                    .when(!rail, |style| {
-                        style.child(caption(crate::i18n::t(lang, "workspace"), &theme))
+        let open_popover = self.open_rail_group;
+        let is_target_active = |target: NavTarget| match target {
+            NavTarget::Screen(screen) => self.screen == screen,
+            NavTarget::Component(page) => {
+                self.screen == Screen::Components && self.component_page == page
+            }
+        };
+        let target_label = |target: NavTarget| match target {
+            NavTarget::Screen(screen) => crate::i18n::t(lang, screen_i18n_key(screen)),
+            NavTarget::Component(page) => crate::i18n::t(lang, page.label_key()),
+        };
+        let target_icon = |target: NavTarget| match target {
+            NavTarget::Screen(screen) => screen_icon(screen),
+            NavTarget::Component(page) => page.icon(),
+        };
+
+        let entity_nav = cx.entity().clone();
+        let groups = NAV_GROUPS
+            .iter()
+            .map(|group| {
+                let active = group.items.iter().any(|t| is_target_active(*t));
+                let items = group
+                    .items
+                    .iter()
+                    .map(|target| {
+                        let target = *target;
+                        let nav_ent = entity_nav.clone();
+                        crate::components::sidebar_menu::SidebarItem {
+                            label: target_label(target).into(),
+                            icon: target_icon(target),
+                            active: is_target_active(target),
+                            shortcut: match target {
+                                NavTarget::Screen(s) => Some(s.shortcut()),
+                                NavTarget::Component(_) => None,
+                            },
+                            on_click: std::rc::Rc::new(move |_ev, _w, cx| {
+                                nav_ent.update(cx, |this, cx| match target {
+                                    NavTarget::Screen(s) => {
+                                        this.open_rail_group = None;
+                                        this.go_to(s, cx);
+                                    }
+                                    NavTarget::Component(p) => this.go_to_component(p, cx),
+                                });
+                            }),
+                        }
                     })
-                    .children(Screen::ALL.iter().enumerate().map(|(index, screen)| {
-                        let _ = index;
-                        let screen = *screen;
-                        let active = self.screen == screen;
-                        let item = div()
-                            .id(("nav-item", index))
-                            .role(Role::Button)
-                            .aria_label(crate::i18n::t(
-                                self.settings.language,
-                                screen_i18n_key(screen),
-                            ))
-                            .aria_selected(active)
-                            .flex()
-                            .items_center()
-                            .when(rail, |style| style.justify_center())
-                            .when(!rail, |style| style.gap(px(10.)).px(px(10.)))
-                            .h(px(34.))
-                            .w_full()
-                            .rounded(theme.r(8.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .when(active, |style| {
-                                style
-                                    .bg(theme.accent_bg())
-                                    .text_color(theme.accent)
-                                    .font_weight(FontWeight::MEDIUM)
-                            })
-                            .when(!active, |style| {
-                                style.text_color(theme.muted).hover(move |style| {
-                                    style.bg(theme.surface_hover).text_color(theme.text)
-                                })
-                            })
-                            .child(icon(
-                                screen_icon(screen),
-                                15.,
-                                if active { theme.accent } else { theme.muted },
-                            ))
-                            .when(!rail, |style| {
-                                style.child(crate::i18n::t(
-                                    self.settings.language,
-                                    screen_i18n_key(screen),
-                                ))
-                            })
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.go_to(screen, cx);
-                            }));
-                        tooltip::attach(
-                            item,
-                            format!(
-                                "{} · {}",
-                                crate::i18n::t(self.settings.language, screen_i18n_key(screen)),
-                                screen.shortcut()
-                            ),
-                        )
-                    })),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(FOOTER_HEIGHT))
-                    .flex()
-                    .items_center()
-                    .when(rail, |style| {
-                        style.flex_col().justify_center().p(px(4.)).gap(px(2.))
-                    })
-                    .when(!rail, |style| style.flex_row().p(px(4.)).gap(px(2.)))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child({
-                        let full = crate::i18n::t(lang, "terms.title");
-                        let short = crate::i18n::t(lang, "terms");
-                        tooltip::attach(
-                            div()
-                                .id("sidebar-terms")
-                                .role(Role::Button)
-                                .aria_label(full)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.))
-                                .when(rail, |style| style.w_full())
-                                .when(!rail, |style| style.flex_1().min_w(px(0.)))
-                                .h(px(24.))
-                                .px(px(4.))
-                                .rounded(theme.r(6.))
-                                .cursor_pointer()
-                                .text_size(px(10.))
-                                .text_color(theme.muted)
-                                .hover(move |style| {
-                                    style.bg(theme.surface_hover).text_color(theme.text)
-                                })
-                                .child(icon(Icon::Book, 12., theme.muted))
-                                .when(!rail, |style| style.child(short))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                    this.open_terms_dialog(cx);
-                                })),
-                            full,
-                        )
-                    })
-                    .child({
-                        let full = crate::i18n::t(lang, "security.title");
-                        let short = crate::i18n::t(lang, "security");
-                        tooltip::attach(
-                            div()
-                                .id("sidebar-security")
-                                .role(Role::Button)
-                                .aria_label(full)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(6.))
-                                .when(rail, |style| style.w_full())
-                                .when(!rail, |style| style.flex_1().min_w(px(0.)))
-                                .h(px(24.))
-                                .px(px(4.))
-                                .rounded(theme.r(6.))
-                                .cursor_pointer()
-                                .text_size(px(10.))
-                                .text_color(theme.muted)
-                                .hover(move |style| {
-                                    style.bg(theme.surface_hover).text_color(theme.text)
-                                })
-                                .child(icon(Icon::Shield, 12., theme.muted))
-                                .when(!rail, |style| style.child(short))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                    this.open_security_dialog(cx);
-                                })),
-                            full,
-                        )
+                    .collect();
+                crate::components::sidebar_menu::SidebarGroup {
+                    title: crate::i18n::t(lang, group.title_key).into(),
+                    icon: group.icon,
+                    active,
+                    items,
+                }
+            })
+            .collect();
+
+        let ent_toggle = cx.entity().clone();
+        let ent_dismiss = cx.entity().clone();
+        let ent_terms = cx.entity().clone();
+        let ent_sec = cx.entity().clone();
+        crate::layout::sidebar::render(
+            crate::layout::sidebar::SidebarShellProps {
+                menu: crate::components::sidebar_menu::SidebarMenuProps {
+                    groups,
+                    rail,
+                    open_popover_group: open_popover,
+                    scroll_handle: self.sidebar_scroll.clone(),
+                    on_toggle_group: std::rc::Rc::new(move |g_idx, _w, cx| {
+                        ent_toggle.update(cx, |this, cx| this.toggle_rail_group(g_idx, cx));
                     }),
-            )
+                    on_dismiss_popover: std::rc::Rc::new(move |_w, cx| {
+                        ent_dismiss.update(cx, |this, cx| this.dismiss_nav_popover(cx));
+                    }),
+                },
+                lang,
+                footer_height: FOOTER_HEIGHT,
+                on_open_terms: std::rc::Rc::new(move |_ev, _w, cx| {
+                    ent_terms.update(cx, |this, cx| this.open_terms_dialog(cx));
+                }),
+                on_open_security: std::rc::Rc::new(move |_ev, _w, cx| {
+                    ent_sec.update(cx, |this, cx| this.open_security_dialog(cx));
+                }),
+            },
+            theme,
+        )
     }
 
     fn status_bar(&self, theme: &Theme) -> impl IntoElement {
-        let theme = *theme;
         let lang = self.settings.language;
         let storage_hint = match &self.paths {
             Some(paths) => {
@@ -2660,26 +2712,11 @@ impl AppView {
             }
             None => crate::i18n::t(lang, "status.data_unavailable").to_string(),
         };
-        div()
-            .h(px(FOOTER_HEIGHT))
-            .flex_none()
-            .px(px(16.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .bg(theme.panel)
-            .border_t_1()
-            .border_color(theme.border)
-            .text_size(px(10.))
-            .text_color(theme.muted)
-            .child(
-                crate::i18n::t(lang, "status.line")
-                    .replacen("{}", &self.downloads.active_count().to_string(), 1)
-                    .replacen("{}", &self.task_running_count().to_string(), 1)
-                    .replacen("{}", self.updates.phase().label(), 1),
-            )
-            .child(widgets::truncate(&storage_hint, 72))
+        let status_line = crate::i18n::t(lang, "status.line")
+            .replacen("{}", &self.downloads.active_count().to_string(), 1)
+            .replacen("{}", &self.task_running_count().to_string(), 1)
+            .replacen("{}", self.updates.phase().label(), 1);
+        crate::layout::status_bar::render(FOOTER_HEIGHT, status_line, &storage_hint, theme)
     }
 
     fn content(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6110,34 +6147,65 @@ impl AppView {
                 ],
             ));
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.))
-            .child(page_header::render(
-                crate::i18n::t(lang, "nav.components"),
-                Some("Reusable GPUI components, styles and layout primitives.".into()),
-                &theme,
-                None,
-            ))
-            .child(grid_demo_card)
-            .child(tree_demo_card)
-            .child(alerts_demo_card)
-            .child(bento_demo_card)
-            .child(buttons_card)
-            .child(badges_card)
-            .child(state_card)
-            .child(input_card)
-            .child(form_fields_card)
-            .child(file_dialogs_card)
-            .child(icons_card)
-            .child(accordion_card)
-            .child(loading_card)
-            .child(identity_card)
-            .child(nav_card)
-            .child(progress_card)
-            .child(overlays_card)
-            .child(cards_card)
+        let page = self.component_page;
+        let body = match page {
+            ComponentPage::Actions => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(buttons_card)
+                .child(badges_card)
+                .child(identity_card)
+                .child(icons_card),
+            ComponentPage::Forms => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(input_card)
+                .child(form_fields_card)
+                .child(file_dialogs_card),
+            ComponentPage::Data => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(grid_demo_card)
+                .child(tree_demo_card)
+                .child(bento_demo_card)
+                .child(cards_card),
+            ComponentPage::Feedback => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(alerts_demo_card)
+                .child(progress_card)
+                .child(loading_card)
+                .child(state_card),
+            ComponentPage::Overlays => div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(overlays_card)
+                .child(accordion_card)
+                .child(nav_card),
+        };
+        let home_ent = cx.entity().clone();
+        base_page::render(
+            base_page::BasePageProps::new(crate::i18n::t(lang, page.label_key()))
+                .breadcrumbs(vec![
+                    breadcrumb::BreadcrumbItem::link(
+                        crate::i18n::t(lang, "nav.group.components"),
+                        move |_ev, _w, cx| {
+                            home_ent.update(cx, |this, cx| {
+                                this.go_to_component(ComponentPage::Actions, cx);
+                            });
+                        },
+                    ),
+                    breadcrumb::BreadcrumbItem::label(crate::i18n::t(lang, page.label_key())),
+                ])
+                .subtitle(crate::i18n::t(lang, page.desc_key())),
+            &theme,
+            body,
+        )
     }
 
     fn slideover_body(

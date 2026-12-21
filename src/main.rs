@@ -6,6 +6,7 @@
 mod app;
 pub mod components;
 mod i18n;
+pub mod layout;
 pub mod services;
 
 use gpui::{
