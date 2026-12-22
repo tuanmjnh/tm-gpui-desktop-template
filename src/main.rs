@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+extern crate gpui_kit as gpui;
+
 mod app;
 pub mod components;
 mod i18n;
@@ -13,7 +15,7 @@ use gpui::{
     point, px, size, App, AppContext as _, Bounds, KeyBinding, QuitMode, TaskExt, TitlebarOptions,
     WindowBounds, WindowOptions,
 };
-use gpui_platform::application;
+use gpui_kit::application;
 
 use crate::app::{
     DismissOverlay, FocusDownloadInput, OpenCommandPalette, Refresh, ShowComponents, ShowDownloads,
@@ -71,8 +73,10 @@ fn main() {
     }
 
     application()
+        .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            gpui_kit::init(cx);
             cx.bind_keys([
                 binding("f5", Refresh, "App"),
                 binding("escape", DismissOverlay, "App"),
@@ -116,8 +120,8 @@ fn main() {
                 .as_ref()
                 .map(crate::services::window_state::WindowState::load)
                 .unwrap_or_default();
-            let saved_width = saved.width.max(980) as f32;
-            let saved_height = saved.height.max(640) as f32;
+            let saved_width = saved.width.max(820) as f32;
+            let saved_height = saved.height.max(560) as f32;
             let bounds = match (saved.x, saved.y) {
                 (Some(x), Some(y)) => Bounds::new(
                     point(px(x as f32), px(y as f32)),
@@ -143,7 +147,7 @@ fn main() {
                     traffic_light_position: None,
                 }),
                 app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                window_min_size: Some(size(px(980.0), px(640.0))),
+                window_min_size: Some(size(px(820.0), px(560.0))),
                 #[cfg(target_os = "linux")]
                 window_decorations: Some(WindowDecorations::Client),
                 ..Default::default()
@@ -152,7 +156,7 @@ fn main() {
             // App::open_window returns a GPUI Task<Result<...>> in this release.
             // Detach it so dropping the handle does not cancel window creation;
             // log failures instead of silently swallowing them.
-            cx.open_window(options, |window, cx| {
+            gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| app::AppView::new(window, cx))
             })
             .detach_and_log_err(cx);

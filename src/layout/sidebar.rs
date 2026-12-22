@@ -1,5 +1,6 @@
 //! Application sidebar shell wrapping the reusable `components::sidebar_menu`
 //! and a single-row footer with Terms and Security links in both Expanded and Rail modes.
+#![allow(clippy::type_complexity)]
 
 use std::rc::Rc;
 

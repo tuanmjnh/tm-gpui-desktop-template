@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     actions, anchored, deferred, div, linear_color_stop, linear_gradient, point, prelude::*, px,
@@ -10,10 +10,10 @@ use gpui::{
 use crate::components::icons::{icon, Icon};
 use crate::components::input::{self, TextInput};
 use crate::components::theme::Theme;
-use crate::components::toast::{Toast, ToastKind};
 use crate::components::{
-    alert, base_page, bento_grid, breadcrumb, card, dialog, empty_state, form, grid_list, markdown,
-    modal, popover, row_actions, slideover, titlebar, toast, tooltip, tree_menu, typography,
+    alert, base_page, bento_grid, breadcrumb, card, carousel, code_block, color_picker,
+    date_picker, dialog, empty_state, file_preview, form, grid_list, kbd, markdown, modal, popover,
+    progress_ring, row_actions, select, slideover, titlebar, tooltip, tree_menu, typography,
     view_mode_toggle, widgets,
 };
 use crate::services::account::AccountStore;
@@ -26,6 +26,14 @@ use crate::services::storage::{AppPaths, CleanupReport, StorageUsage};
 use crate::services::update::{UpdateCheckResult, UpdateInstallResult, UpdateService};
 use crate::services::updates::{UpdateManager, UpdatePhase, Version};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Warning,
+    Danger,
+}
+
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const TICK_MS: u64 = 500;
 /// Height shared by the page status bar and the sidebar footer.
@@ -37,11 +45,7 @@ const DEMO_DOWNLOAD_URLS: [&str; 3] = [
     "https://cdn.example.net/videos/product-tour-1080p.mp4",
 ];
 
-const DEMO_BATCH_TITLES: [&str; 3] = [
-    "Index workspace files",
-    "Generate image thumbnails",
-    "Export report bundle",
-];
+const DEMO_BATCH_TITLES: [&str; 3] = ["demo.task.index", "demo.task.thumbs", "demo.task.export"];
 
 actions!(
     app,
@@ -187,6 +191,10 @@ enum DialogKind {
     ClearBatchFinished,
     ClearDownloadsFinished,
     InstallUpdate,
+    CancelTask(u64),
+    CancelDownload(u64),
+    ClearNotifications,
+    AccountLogout,
     Demo,
     About,
 }
@@ -289,14 +297,15 @@ pub struct AppView {
     storage_usage: Vec<StorageUsage>,
     cleanup_preview: Option<CleanupReport>,
     cleanup_report: Option<CleanupReport>,
-    toasts: Vec<Toast>,
-    next_toast_id: u64,
+    pending_notifications: Vec<(ToastKind, SharedString)>,
     notifications: Vec<AppNotification>,
     palette_open: bool,
     palette_input: Entity<TextInput>,
     context_menu: Option<Point<Pixels>>,
     title_menu: Option<Point<Pixels>>,
     window_maximized: bool,
+    /// Last known window viewport width, used for responsive layout.
+    viewport_width: f32,
     pub(crate) close_hovered: bool,
     notified_downloads: std::collections::HashSet<u64>,
     dialog: Option<ActiveDialog>,
@@ -304,6 +313,7 @@ pub struct AppView {
     slideover: Option<SlideoverKind>,
     settings_snapshot: Option<Settings>,
     popover_open: bool,
+    task_menu_pos: Option<Point<Pixels>>,
     grid_demo_mode: view_mode_toggle::ViewMode,
     grid_demo_sort: Option<(&'static str, grid_list::SortDirection)>,
     grid_demo_selected: std::collections::HashSet<String>,
@@ -311,6 +321,14 @@ pub struct AppView {
     tree_demo_nodes: Vec<tree_menu::TreeNode>,
     tree_demo_expanded: std::collections::HashSet<String>,
     tree_demo_selected: Option<String>,
+    showcase_select_open: bool,
+    showcase_select_index: usize,
+    showcase_date_year: i32,
+    showcase_date_month: u32,
+    showcase_date_day: Option<u32>,
+    showcase_color_index: usize,
+    showcase_carousel_index: usize,
+    showcase_file_index: usize,
     component_page: ComponentPage,
     open_rail_group: Option<usize>,
     sidebar_scroll: ScrollHandle,
@@ -369,7 +387,13 @@ impl AppView {
 
         let theme = Theme::for_mode(settings.theme, system_dark);
         let showcase_input = cx.new(|cx| TextInput::new("Type here to test the input", theme, cx));
-        let showcase_email_input = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
+        let showcase_email_input = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let download_input = cx.new(|cx| TextInput::new("https://example.com/file.zip", theme, cx));
         let palette_placeholder = crate::i18n::t(settings.language, "search.placeholder");
         let palette_input = cx.new(|cx| TextInput::new(palette_placeholder, theme, cx));
@@ -398,15 +422,39 @@ impl AppView {
         } else {
             AccountTab::Login
         };
-        let account_login_username = cx.new(|cx| TextInput::new("username", theme, cx));
+        let account_login_username = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.username"),
+                theme,
+                cx,
+            )
+        });
         let account_login_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
             input
         });
-        let account_reg_username = cx.new(|cx| TextInput::new("username", theme, cx));
-        let account_reg_display_name = cx.new(|cx| TextInput::new("Your name", theme, cx));
-        let account_reg_email = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
+        let account_reg_username = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.username"),
+                theme,
+                cx,
+            )
+        });
+        let account_reg_display_name = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.name"),
+                theme,
+                cx,
+            )
+        });
+        let account_reg_email = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let account_reg_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
@@ -417,8 +465,20 @@ impl AppView {
             input.set_masked(true, cx);
             input
         });
-        let account_profile_name = cx.new(|cx| TextInput::new("Your name", theme, cx));
-        let account_profile_email = cx.new(|cx| TextInput::new("you@example.com", theme, cx));
+        let account_profile_name = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.name"),
+                theme,
+                cx,
+            )
+        });
+        let account_profile_email = cx.new(|cx| {
+            TextInput::new(
+                crate::i18n::t(settings.language, "account.placeholder.email"),
+                theme,
+                cx,
+            )
+        });
         let account_current_password = cx.new(|cx| {
             let mut input = TextInput::new("", theme, cx);
             input.set_masked(true, cx);
@@ -457,6 +517,7 @@ impl AppView {
         let update_install_rx = Some(update_service.subscribe_install());
 
         let window_maximized = window.is_maximized();
+        let viewport_width = window.viewport_size().width.as_f32();
         let mut view = Self {
             focus_handle: focus_handle.clone(),
             content_scroll: ScrollHandle::new(),
@@ -522,8 +583,7 @@ impl AppView {
             storage_usage,
             cleanup_preview: None,
             cleanup_report: None,
-            toasts: Vec::new(),
-            next_toast_id: 1,
+            pending_notifications: Vec::new(),
             notifications: vec![
                 AppNotification {
                     title: crate::i18n::t(lang_en, "notif.update_available").to_string(),
@@ -548,12 +608,14 @@ impl AppView {
             context_menu: None,
             title_menu: None,
             window_maximized,
+            viewport_width,
             close_hovered: false,
             dialog: None,
             doc_modal: None,
             slideover: None,
             settings_snapshot: None,
             popover_open: false,
+            task_menu_pos: None,
             grid_demo_mode: view_mode_toggle::ViewMode::List,
             grid_demo_sort: None,
             grid_demo_selected: std::collections::HashSet::new(),
@@ -585,6 +647,14 @@ impl AppView {
                 .map(String::from)
                 .collect(),
             tree_demo_selected: Some("grid-list".to_string()),
+            showcase_select_open: false,
+            showcase_select_index: 0,
+            showcase_date_year: 2026,
+            showcase_date_month: 12,
+            showcase_date_day: Some(22),
+            showcase_color_index: 0,
+            showcase_carousel_index: 0,
+            showcase_file_index: 0,
             component_page: ComponentPage::Data,
             open_rail_group: None,
             sidebar_scroll: ScrollHandle::new(),
@@ -629,24 +699,34 @@ impl AppView {
                     cx.notify();
                 }
             }));
-        if let Some(state_paths) = view.paths.clone() {
-            view.subscriptions
-                .push(cx.observe_window_bounds(window, move |this, window, cx| {
-                    crate::services::window_state::WindowState::save_for_window(
-                        window,
-                        &state_paths,
-                    );
-                    let maximized = window.is_maximized();
-                    if this.window_maximized != maximized {
-                        this.window_maximized = maximized;
-                        cx.notify();
-                    }
-                }));
-            let close_paths = view.paths.clone();
-            window.on_window_should_close(cx, move |window, _cx| {
-                if let Some(paths) = &close_paths {
+        let state_paths = view.paths.clone();
+        view.subscriptions
+            .push(cx.observe_window_bounds(window, move |this, window, cx| {
+                if let Some(paths) = &state_paths {
                     crate::services::window_state::WindowState::save_for_window(window, paths);
                 }
+                let maximized = window.is_maximized();
+                let width = window.viewport_size().width.as_f32();
+                let mut changed = false;
+                if (this.viewport_width - width).abs() > 0.5 {
+                    let was_compact = this.is_compact();
+                    this.viewport_width = width;
+                    if was_compact != this.is_compact() {
+                        this.open_rail_group = None;
+                    }
+                    changed = true;
+                }
+                if this.window_maximized != maximized {
+                    this.window_maximized = maximized;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }));
+        if let Some(close_paths) = view.paths.clone() {
+            window.on_window_should_close(cx, move |window, _cx| {
+                crate::services::window_state::WindowState::save_for_window(window, &close_paths);
                 true
             });
         }
@@ -659,6 +739,8 @@ impl AppView {
                     cx.notify();
                 }
             }));
+
+        view.sync_input_theme(cx);
 
         if let Some(warning) = startup_warning {
             view.push_toast(ToastKind::Warning, warning);
@@ -803,8 +885,6 @@ impl AppView {
         if self.tick_count.is_multiple_of(2) {
             self.resources.collect_sample();
         }
-        let now = Instant::now();
-        self.toasts.retain(|toast| !toast.expired(now));
     }
 
     fn theme(&self) -> Theme {
@@ -815,8 +895,35 @@ impl AppView {
             .with_opacity(self.settings.ui_opacity as f32 / 100.)
     }
 
+    /// Narrower than this, the expanded sidebar collapses to its icon rail.
+    const COMPACT_WIDTH: f32 = 1120.;
+
+    fn is_compact(&self) -> bool {
+        self.viewport_width > 0. && self.viewport_width < Self::COMPACT_WIDTH
+    }
+
+    fn content_padding(&self) -> f32 {
+        if self.viewport_width > 0. && self.viewport_width < 900. {
+            14.
+        } else if self.is_compact() {
+            18.
+        } else {
+            24.
+        }
+    }
+
+    /// Sidebar mode actually drawn at the current window width. An Expanded
+    /// sidebar falls back to the icon rail on compact windows.
+    fn visible_sidebar_mode(&self) -> SidebarMode {
+        match self.settings.sidebar_mode {
+            SidebarMode::Expanded if self.is_compact() => SidebarMode::Rail,
+            mode => mode,
+        }
+    }
+
     fn sync_input_theme(&mut self, cx: &mut Context<Self>) {
         let theme = self.theme();
+        crate::components::theme::sync_kit(&theme, cx);
         let placeholder = crate::i18n::t(self.settings.language, "search.placeholder");
         self.showcase_input
             .update(cx, |input, cx| input.set_theme(theme, cx));
@@ -861,14 +968,7 @@ impl AppView {
     }
 
     fn push_toast(&mut self, kind: ToastKind, message: impl Into<SharedString>) {
-        let id = self.next_toast_id;
-        self.next_toast_id = self.next_toast_id.wrapping_add(1);
-        self.toasts.push(Toast {
-            id,
-            kind,
-            message: message.into(),
-            born: Instant::now(),
-        });
+        self.pending_notifications.push((kind, message.into()));
     }
 
     fn push_notification(&mut self, title: impl Into<String>, detail: impl Into<String>) {
@@ -907,10 +1007,6 @@ impl AppView {
         match self.settings.save(&settings_path) {
             Ok(()) => {
                 self.settings_error = None;
-                self.push_notification(
-                    crate::i18n::t(lang, "notif.settings_saved"),
-                    crate::i18n::t(lang, "toast.settings_saved_detail"),
-                );
             }
             Err(err) => {
                 self.settings_error = Some(format!(
@@ -932,6 +1028,7 @@ impl AppView {
     fn go_to(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.screen = screen;
         self.popover_open = false;
+        self.task_menu_pos = None;
         cx.notify();
     }
 
@@ -965,6 +1062,8 @@ impl AppView {
         } else if self.slideover.is_some() {
             self.slideover = None;
             self.settings_snapshot = None;
+        } else if self.task_menu_pos.is_some() {
+            self.task_menu_pos = None;
         } else if self.popover_open {
             self.popover_open = false;
         } else {
@@ -982,10 +1081,6 @@ impl AppView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rescan_storage();
-        self.push_toast(
-            ToastKind::Info,
-            crate::i18n::t(self.settings.language, "toast.refreshed_storage"),
-        );
         cx.notify();
     }
 
@@ -996,15 +1091,9 @@ impl AppView {
         match self.downloads.enqueue(&url) {
             Ok(id) => {
                 self.download_url_error = None;
+                let _ = id;
                 self.download_input
                     .update(cx, |input, cx| input.clear(window, cx));
-                self.push_toast(
-                    ToastKind::Success,
-                    format!(
-                        "{} #{id}.",
-                        crate::i18n::t(self.settings.language, "toast.queued_download")
-                    ),
-                );
             }
             Err(err) => {
                 self.download_url_error = Some(err.clone());
@@ -1015,19 +1104,9 @@ impl AppView {
     }
 
     fn queue_demo_downloads(&mut self, cx: &mut Context<Self>) {
-        let mut queued = 0;
         for url in DEMO_DOWNLOAD_URLS {
-            if self.downloads.enqueue(url).is_ok() {
-                queued += 1;
-            }
+            let _ = self.downloads.enqueue(url);
         }
-        self.push_toast(
-            ToastKind::Info,
-            format!(
-                "{}: {queued}.",
-                crate::i18n::t(self.settings.language, "toast.queued_demo_downloads")
-            ),
-        );
         cx.notify();
     }
 
@@ -1036,12 +1115,8 @@ impl AppView {
         cx: &mut Context<Self>,
         action: impl FnOnce(&mut crate::services::download::DownloadQueue) -> Result<(), String>,
     ) {
-        match action(&mut self.downloads) {
-            Ok(()) => self.push_toast(
-                ToastKind::Info,
-                crate::i18n::t(self.settings.language, "toast.download_updated"),
-            ),
-            Err(err) => self.push_toast(ToastKind::Warning, err),
+        if let Err(err) = action(&mut self.downloads) {
+            self.push_toast(ToastKind::Warning, err);
         }
         cx.notify();
     }
@@ -1090,8 +1165,9 @@ impl AppView {
     fn queue_demo_tasks(&mut self, cx: &mut Context<Self>) {
         let base = self.tasks.snapshot().len();
         let mut queued = 0;
-        for (offset, title) in DEMO_BATCH_TITLES.iter().enumerate() {
-            let title = format!("{} ({})", title, base + offset + 1);
+        let lang = self.settings.language;
+        for (offset, key) in DEMO_BATCH_TITLES.iter().enumerate() {
+            let title = format!("{} ({})", crate::i18n::t(lang, key), base + offset + 1);
             let work = move |_token: &crate::services::task::CancellationToken,
                              progress: &mut dyn FnMut(f32)| {
                 for step in 1..=20 {
@@ -1103,22 +1179,12 @@ impl AppView {
                 queued += 1;
             }
         }
-        self.push_toast(
-            ToastKind::Info,
-            format!(
-                "{}: {queued}.",
-                crate::i18n::t(self.settings.language, "toast.queued_tasks")
-            ),
-        );
+        let _ = queued;
         cx.notify();
     }
 
     fn task_cancel(&mut self, id: u64, cx: &mut Context<Self>) {
         self.tasks.cancel(id);
-        self.push_toast(
-            ToastKind::Info,
-            crate::i18n::t(self.settings.language, "toast.task_canceled").to_string(),
-        );
         cx.notify();
     }
 
@@ -1200,14 +1266,6 @@ impl AppView {
         };
         self.update_service
             .check_in_background(&settings, APP_VERSION, "gpui-template");
-        self.push_toast(
-            ToastKind::Info,
-            format!(
-                "{} {}.",
-                crate::i18n::t(self.settings.language, "toast.checking_channel"),
-                self.updates.channel().label()
-            ),
-        );
         cx.notify();
     }
 
@@ -1276,16 +1334,8 @@ impl AppView {
         match self.updates.set_channel(channel.clone()) {
             Ok(()) => {
                 if self.settings.channel != channel {
-                    self.settings.channel = channel.clone();
+                    self.settings.channel = channel;
                     self.persist_settings();
-                    self.push_toast(
-                        ToastKind::Info,
-                        format!(
-                            "{} {}.",
-                            crate::i18n::t(self.settings.language, "toast.channel_set"),
-                            channel.label()
-                        ),
-                    );
                 }
             }
             Err(err) => self.push_toast(ToastKind::Warning, err),
@@ -1416,15 +1466,6 @@ impl AppView {
 
     fn rescan_storage_action(&mut self, cx: &mut Context<Self>) {
         self.rescan_storage();
-        let total: u64 = self.storage_usage.iter().map(|usage| usage.bytes).sum();
-        self.push_toast(
-            ToastKind::Info,
-            format!(
-                "{}: {}.",
-                crate::i18n::t(self.settings.language, "toast.storage_refreshed"),
-                widgets::format_bytes(total)
-            ),
-        );
         cx.notify();
     }
 
@@ -1438,16 +1479,8 @@ impl AppView {
             return;
         };
         let preview = paths.cleanup_preview();
-        let summary = format!(
-            "{}: {} · {} · {}.",
-            crate::i18n::t(self.settings.language, "toast.cleanup_preview"),
-            preview.entries.len(),
-            widgets::format_bytes(preview.total_bytes),
-            preview.total_files
-        );
         self.cleanup_preview = Some(preview);
         self.cleanup_report = None;
-        self.push_toast(ToastKind::Info, summary);
         cx.notify();
     }
 
@@ -1506,6 +1539,55 @@ impl AppView {
             error: None,
         });
         cx.notify();
+    }
+
+    fn open_confirm_dialog(
+        &mut self,
+        kind: DialogKind,
+        title_key: &'static str,
+        body: String,
+        confirm_key: &'static str,
+        destructive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.settings.language;
+        self.dialog = Some(ActiveDialog {
+            kind,
+            spec: dialog::DialogSpec {
+                title: crate::i18n::t(lang, title_key).into(),
+                body: body.into(),
+                confirm_label: crate::i18n::t(lang, confirm_key).into(),
+                cancel_label: crate::i18n::t(lang, "common.cancel").into(),
+                destructive,
+            },
+            busy: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn open_cancel_task_dialog(&mut self, id: u64, cx: &mut Context<Self>) {
+        let lang = self.settings.language;
+        self.open_confirm_dialog(
+            DialogKind::CancelTask(id),
+            "dialog.cancel_task.title",
+            crate::i18n::t(lang, "dialog.cancel_task.body").to_string(),
+            "dialog.cancel_task.confirm",
+            true,
+            cx,
+        );
+    }
+
+    fn open_cancel_download_dialog(&mut self, id: u64, cx: &mut Context<Self>) {
+        let lang = self.settings.language;
+        self.open_confirm_dialog(
+            DialogKind::CancelDownload(id),
+            "dialog.cancel_download.title",
+            crate::i18n::t(lang, "dialog.cancel_download.body").to_string(),
+            "common.cancel",
+            true,
+            cx,
+        );
     }
 
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1583,6 +1665,23 @@ impl AppView {
                     }
                 }
             },
+            DialogKind::CancelTask(id) => {
+                self.dialog = None;
+                self.task_cancel(id, cx);
+            }
+            DialogKind::CancelDownload(id) => {
+                self.dialog = None;
+                self.downloads_action(cx, move |queue| queue.cancel(id));
+            }
+            DialogKind::ClearNotifications => {
+                self.dialog = None;
+                self.clear_notifications();
+                cx.notify();
+            }
+            DialogKind::AccountLogout => {
+                self.dialog = None;
+                self.account_logout(window, cx);
+            }
             DialogKind::Demo | DialogKind::About => {
                 self.dialog = None;
             }
@@ -1944,10 +2043,6 @@ impl AppView {
     fn save_settings_slideover(&mut self, cx: &mut Context<Self>) {
         self.settings_snapshot = None;
         self.persist_settings();
-        self.push_toast(
-            ToastKind::Info,
-            crate::i18n::t(self.settings.language, "settings.saved"),
-        );
         self.slideover = None;
         cx.notify();
     }
@@ -1996,7 +2091,7 @@ impl AppView {
         self.title_menu = None;
         match id {
             "minimize" => window.minimize_window(),
-            "maximize" => window.zoom_window(),
+            "maximize" => crate::components::titlebar::toggle_maximize(window),
             "close" => window.remove_window(),
             _ => {}
         }
@@ -2224,7 +2319,7 @@ impl AppView {
                     div()
                         .id("command-palette")
                         .w(px(520.))
-                        .max_w(px(640.))
+                        .max_w(relative(0.94))
                         .p(px(14.))
                         .rounded(theme.r(12.))
                         .bg(theme.surface)
@@ -2350,7 +2445,18 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::notification::Notification;
+        use gpui_kit::component::WindowExt as _;
+        for (kind, message) in std::mem::take(&mut self.pending_notifications) {
+            let note = match kind {
+                ToastKind::Info => Notification::info(message),
+                ToastKind::Success => Notification::success(message),
+                ToastKind::Warning => Notification::warning(message),
+                ToastKind::Danger => Notification::error(message),
+            };
+            window.push_notification(note, cx);
+        }
         let theme = self.theme();
 
         let mut root = div()
@@ -2414,7 +2520,7 @@ impl Render for AppView {
                 self.window_maximized,
                 self.unread_notification_count(),
                 crate::i18n::t(self.settings.language, screen_i18n_key(self.screen)),
-                self.settings.sidebar_mode,
+                self.visible_sidebar_mode(),
                 self.close_hovered,
             ))
             .child(
@@ -2422,9 +2528,10 @@ impl Render for AppView {
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .when(self.settings.sidebar_mode != SidebarMode::Hidden, |style| {
-                        style.child(self.sidebar(&theme, cx))
-                    })
+                    .when(
+                        self.visible_sidebar_mode() != SidebarMode::Hidden,
+                        |style| style.child(self.sidebar(&theme, cx)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2446,7 +2553,9 @@ impl Render for AppView {
                                             .overflow_y_scroll()
                                             .track_scroll(&content_scroll)
                                             .child(
-                                                div().p(px(24.)).child(self.content(&theme, cx)),
+                                                div()
+                                                    .p(px(self.content_padding()))
+                                                    .child(self.content(&theme, cx)),
                                             ),
                                     )
                                     .child(widgets::scrollbar_overlay(
@@ -2572,19 +2681,6 @@ impl Render for AppView {
             root = root.child(self.context_menu_overlay(&theme, position, cx));
         }
 
-        let weak = cx.weak_entity();
-        root = root.child(toast::stack(
-            &theme,
-            self.settings.language,
-            &self.toasts,
-            move |id, _window, cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.toasts.retain(|toast| toast.id != id);
-                    cx.notify();
-                });
-            },
-        ));
-
         root
     }
 }
@@ -2616,7 +2712,7 @@ impl AppView {
 
     fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.settings.language;
-        let rail = self.settings.sidebar_mode == SidebarMode::Rail;
+        let rail = self.visible_sidebar_mode() == SidebarMode::Rail;
         let open_popover = self.open_rail_group;
         let is_target_active = |target: NavTarget| match target {
             NavTarget::Screen(screen) => self.screen == screen,
@@ -2845,7 +2941,7 @@ impl AppView {
             .flex_wrap()
             .items_start()
             .gap(px(12.))
-            .child(div().flex_1().min_w(px(420.)).child(batch_card))
+            .child(div().flex_1().min_w(px(280.)).child(batch_card))
             .child(
                 div()
                     .flex_1()
@@ -2895,35 +2991,121 @@ impl AppView {
                         )),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            widgets::button(
-                                "batch-enqueue",
-                                crate::i18n::t(lang, "overview.queue_jobs"),
-                                &theme,
+                    widgets::icon_button(
+                        "task-actions",
+                        Icon::Ellipsis,
+                        crate::i18n::t(lang, "common.actions"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, event: &ClickEvent, _window, cx| {
+                        this.task_menu_pos = if this.task_menu_pos.is_some() {
+                            None
+                        } else {
+                            Some(event.position())
+                        };
+                        cx.notify();
+                    }))
+                    .when_some(self.task_menu_pos, |style, pos| {
+                        style.child(
+                            deferred(
+                                anchored()
+                                    .position(pos)
+                                    .anchor(Anchor::TopRight)
+                                    .offset(point(px(16.), px(6.)))
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        div()
+                                            .id("task-actions-menu")
+                                            .role(Role::Menu)
+                                            .w(px(220.))
+                                            .p(px(6.))
+                                            .rounded(theme.r(10.))
+                                            .bg(theme.surface)
+                                            .border_1()
+                                            .border_color(theme.border_strong)
+                                            .shadow_lg()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.))
+                                            .on_mouse_down_out(cx.listener(
+                                                |this, _: &MouseDownEvent, _window, cx| {
+                                                    this.task_menu_pos = None;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .id("task-actions-queue")
+                                                    .role(Role::MenuItem)
+                                                    .h(px(30.))
+                                                    .px(px(10.))
+                                                    .rounded(theme.r(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme.text)
+                                                    .hover(move |style| {
+                                                        style.bg(theme.surface_hover)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        |this, _: &ClickEvent, _window, cx| {
+                                                            this.task_menu_pos = None;
+                                                            this.queue_demo_tasks(cx);
+                                                        },
+                                                    ))
+                                                    .child(crate::components::icons::icon(
+                                                        Icon::Plus,
+                                                        14.,
+                                                        theme.accent,
+                                                    ))
+                                                    .child(crate::i18n::t(
+                                                        lang,
+                                                        "overview.queue_jobs",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("task-actions-clear")
+                                                    .role(Role::MenuItem)
+                                                    .h(px(30.))
+                                                    .px(px(10.))
+                                                    .rounded(theme.r(6.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.))
+                                                    .cursor_pointer()
+                                                    .text_size(px(12.))
+                                                    .text_color(theme.text)
+                                                    .when(
+                                                        self.task_completed_count() == 0,
+                                                        |style| style.opacity(0.5),
+                                                    )
+                                                    .hover(move |style| {
+                                                        style.bg(theme.surface_hover)
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        |this, _: &ClickEvent, _window, cx| {
+                                                            this.task_menu_pos = None;
+                                                            this.open_clear_tasks_dialog(cx);
+                                                        },
+                                                    ))
+                                                    .child(crate::components::icons::icon(
+                                                        Icon::Trash2,
+                                                        14.,
+                                                        theme.danger,
+                                                    ))
+                                                    .child(crate::i18n::t(
+                                                        lang,
+                                                        "downloads.clear_finished",
+                                                    )),
+                                            ),
+                                    ),
                             )
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.queue_demo_tasks(cx);
-                                },
-                            )),
+                            .priority(10),
                         )
-                        .child(
-                            widgets::secondary_button(
-                                "batch-clear",
-                                crate::i18n::t(lang, "downloads.clear_finished"),
-                                &theme,
-                            )
-                            .when(self.task_completed_count() == 0, |style| style.opacity(0.5))
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.open_clear_tasks_dialog(cx);
-                                },
-                            )),
-                        ),
+                    }),
                 ),
         );
 
@@ -3527,7 +3709,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.ask_before_install"),
                 crate::i18n::t(lang, "updates.ask_install_desc"),
                 widgets::switch("update-ask-install", ask_before_install, &theme).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    cx.listener(|this, _: &bool, _window, cx| {
                         this.settings.ask_before_install = !this.settings.ask_before_install;
                         this.persist_settings();
                         cx.notify();
@@ -3995,14 +4177,9 @@ impl AppView {
                                             .replacen("{}", &concurrency.to_string(), 1),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme.muted)
-                                    .child(format!(
-                                        "{MIN_CONCURRENT_DOWNLOADS}–{MAX_CONCURRENT_DOWNLOADS}"
-                                    )),
-                            ),
+                            .child(div().text_size(px(11.)).text_color(theme.muted).child(
+                                format!("{MIN_CONCURRENT_DOWNLOADS}–{MAX_CONCURRENT_DOWNLOADS}"),
+                            )),
                     )
                     .child({
                         let view = cx.entity().clone();
@@ -4034,7 +4211,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.auto_check"),
                 crate::i18n::t(lang, "settings.auto_check_desc"),
                 widgets::switch("settings-auto-check", auto_check, &theme).on_click(cx.listener(
-                    |this, _: &ClickEvent, _window, cx| {
+                    |this, _: &bool, _window, cx| {
                         this.settings.auto_check_updates = !this.settings.auto_check_updates;
                         this.persist_settings();
                         cx.notify();
@@ -4046,7 +4223,7 @@ impl AppView {
                 crate::i18n::t(lang, "settings.auto_download"),
                 crate::i18n::t(lang, "settings.auto_download_desc"),
                 widgets::switch("settings-auto-download", auto_download, &theme).on_click(
-                    cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    cx.listener(|this, _: &bool, _window, cx| {
                         this.settings.auto_download_updates = !this.settings.auto_download_updates;
                         this.persist_settings();
                         cx.notify();
@@ -4087,10 +4264,7 @@ impl AppView {
             );
 
         let style_card = widgets::card(&theme)
-            .child(heading(
-                crate::i18n::t(lang, "settings.style"),
-                &theme,
-            ))
+            .child(heading(crate::i18n::t(lang, "settings.style"), &theme))
             .child(caption(
                 crate::i18n::t(lang, "settings.style_caption"),
                 &theme,
@@ -4109,9 +4283,11 @@ impl AppView {
                             self.settings.style == style,
                             &theme,
                         )
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.set_app_style(style, cx);
-                        }))
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                this.set_app_style(style, cx);
+                            },
+                        ))
                     })),
             );
 
@@ -4668,7 +4844,7 @@ impl AppView {
                         )
                         .child(
                             widgets::switch("showcase-switch", self.showcase_toggle, &theme)
-                                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                .on_click(cx.listener(|this, _: &bool, _window, cx| {
                                     this.showcase_toggle = !this.showcase_toggle;
                                     cx.notify();
                                 })),
@@ -4681,6 +4857,7 @@ impl AppView {
                         .gap(px(6.))
                         .child(caption(crate::i18n::t(lang, "showcase.progress"), &theme))
                         .child(widgets::progress_bar(
+                            "showcase-progress",
                             0.64,
                             theme.accent,
                             theme.border,
@@ -4855,14 +5032,14 @@ impl AppView {
                         )),
                     )
                     .child(popover_trigger)
-                    .child(tooltip::attach(
+                    .child(
                         widgets::secondary_button(
                             "showcase-tooltip",
                             crate::i18n::t(lang, "showcase.tooltip_button"),
                             &theme,
-                        ),
-                        crate::i18n::t(lang, "showcase.tooltip_text"),
-                    ))
+                        )
+                        .tooltip(crate::i18n::t(lang, "showcase.tooltip_text")),
+                    )
                     .child(
                         widgets::ghost_button(
                             "showcase-toast-info",
@@ -5012,52 +5189,32 @@ impl AppView {
                     )),
             )
             .child({
-                let checked = self.showcase_check;
+                let label = crate::i18n::t(lang, "showcase.demo_option");
                 div()
-                    .id("showcase-check")
-                    .role(Role::CheckBox)
-                    .aria_selected(checked)
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        this.showcase_check = !this.showcase_check;
-                        cx.notify();
-                    }))
                     .child(
-                        div()
-                            .size(px(16.))
-                            .rounded(theme.r(4.))
-                            .border_1()
-                            .border_color(if checked {
-                                theme.accent
-                            } else {
-                                theme.border_strong
-                            })
-                            .bg(if checked {
-                                theme.accent
-                            } else {
-                                theme.input_bg
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(checked, |style| {
-                                style.child(icon(Icon::Check, 11., theme.on_accent))
-                            }),
+                        widgets::checkbox(
+                            "showcase-check",
+                            self.showcase_check,
+                            false,
+                            label,
+                            &theme,
+                        )
+                        .on_click(cx.listener(
+                            |this, _checked: &bool, _window, cx| {
+                                this.showcase_check = !this.showcase_check;
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.text)
-                                    .child(crate::i18n::t(lang, "showcase.demo_option")),
-                            )
+                            .child(div().text_size(px(12.)).text_color(theme.text).child(label))
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -5088,48 +5245,19 @@ impl AppView {
                             .enumerate()
                             .map(|(index, key)| {
                                 let selected = self.showcase_radio == index;
-                                div()
-                                    .id(("showcase-radio", index))
-                                    .role(Role::RadioButton)
-                                    .aria_selected(selected)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _window, cx| {
-                                            this.showcase_radio = index;
-                                            cx.notify();
-                                        },
-                                    ))
-                                    .child(
-                                        div()
-                                            .size(px(16.))
-                                            .rounded(theme.r(999.))
-                                            .border_1()
-                                            .border_color(if selected {
-                                                theme.accent
-                                            } else {
-                                                theme.border_strong
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .when(selected, |style| {
-                                                style.child(
-                                                    div()
-                                                        .size(px(8.))
-                                                        .rounded(theme.r(999.))
-                                                        .bg(theme.accent),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(theme.text)
-                                            .child(crate::i18n::t(lang, key)),
-                                    )
+                                let label = crate::i18n::t(lang, key);
+                                crate::components::radio::radio(
+                                    ("showcase-radio", index),
+                                    label,
+                                    selected,
+                                    label,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _checked: &bool, _window, cx| {
+                                        this.showcase_radio = index;
+                                        cx.notify();
+                                    },
+                                ))
                             }),
                         ),
                     )
@@ -5390,23 +5518,16 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .child(icon(Icon::RefreshCw, 14., theme.accent))
+                                    .child(crate::components::spinner::spinner(theme.accent))
                                     .child(
                                         div().text_size(px(12.)).text_color(theme.text).child(
                                             crate::i18n::t(lang, "showcase.loading_spinner"),
                                         ),
                                     ),
                             )
-                            .children([1.0_f32, 0.82, 0.92, 0.6].into_iter().enumerate().map(
-                                |(index, fraction)| {
-                                    div()
-                                        .w(relative(fraction))
-                                        .h(px(10.))
-                                        .rounded(theme.r(5.))
-                                        .bg(theme.surface_hover)
-                                        .id(("showcase-skeleton", index))
-                                },
-                            )),
+                            .children([1.0_f32, 0.82, 0.92, 0.6].into_iter().map(|fraction| {
+                                crate::components::skeleton::line(fraction, 10., &theme)
+                            })),
                     )
                     .child(
                         div()
@@ -5809,8 +5930,20 @@ impl AppView {
             let catalog = [
                 ("doc-1", "TERMS.md", "Document", 4_200u64, "Ready"),
                 ("doc-2", "SECURITY.md", "Document", 3_800u64, "Ready"),
-                ("pkg-1", "tm-gpui-0.1.0.exe", "Installer", 14_500_000u64, "Signed"),
-                ("pkg-2", "update-manifest.json", "Metadata", 1_120u64, "Verified"),
+                (
+                    "pkg-1",
+                    "tm-gpui-0.1.0.exe",
+                    "Installer",
+                    14_500_000u64,
+                    "Signed",
+                ),
+                (
+                    "pkg-2",
+                    "update-manifest.json",
+                    "Metadata",
+                    1_120u64,
+                    "Verified",
+                ),
                 ("log-1", "runtime-2026-12.log", "Log", 28_400u64, "Active"),
             ];
             let mut rows: Vec<_> = self
@@ -5857,77 +5990,73 @@ impl AppView {
                     .sortable(dir_for("size")),
                 grid_list::GridColumn::new("status", "Status").width(90.),
             ];
-            let items: Vec<grid_list::GridListItem> = rows
-                .into_iter()
-                .enumerate()
-                .map(|(row_idx, (id, name, kind, size_b, status))| {
-                    let selected = self.grid_demo_selected.contains(id);
-                    let id_s: SharedString = id.into();
-                    grid_list::GridListItem {
-                        id: id_s,
-                        drag_label: name.into(),
-                        selected,
-                        cells: vec![
-                            div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text)
-                                .child(name)
-                                .into_any_element(),
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(kind)
-                                .into_any_element(),
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted)
-                                .child(widgets::format_bytes(size_b))
-                                .into_any_element(),
-                            widgets::badge(status, theme.accent, theme.accent_soft(), &theme)
-                                .into_any_element(),
-                        ],
-                        card: div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
+            let items: Vec<grid_list::GridListItem> =
+                rows.into_iter()
+                    .enumerate()
+                    .map(|(row_idx, (id, name, kind, size_b, status))| {
+                        let selected = self.grid_demo_selected.contains(id);
+                        let id_s: SharedString = id.into();
+                        grid_list::GridListItem {
+                            id: id_s,
+                            drag_label: name.into(),
+                            selected,
+                            cells: vec![
                                 div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.text)
-                                    .child(name),
-                            )
-                            .child(
+                                    .child(name)
+                                    .into_any_element(),
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(12.))
                                     .text_color(theme.muted)
-                                    .child(format!("{kind} · {}", widgets::format_bytes(size_b))),
-                            )
-                            .child(widgets::badge(
-                                status,
-                                theme.accent,
-                                theme.accent_soft(),
-                                &theme,
-                            ))
-                            .into_any_element(),
-                        actions: Some(
-                            row_actions::bar(vec![
-                                widgets::icon_button(
+                                    .child(kind)
+                                    .into_any_element(),
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme.muted)
+                                    .child(widgets::format_bytes(size_b))
+                                    .into_any_element(),
+                                widgets::badge(status, theme.accent, theme.accent_soft(), &theme)
+                                    .into_any_element(),
+                            ],
+                            card: div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(name),
+                                )
+                                .child(
+                                    div().text_size(px(11.)).text_color(theme.muted).child(
+                                        format!("{kind} · {}", widgets::format_bytes(size_b)),
+                                    ),
+                                )
+                                .child(widgets::badge(
+                                    status,
+                                    theme.accent,
+                                    theme.accent_soft(),
+                                    &theme,
+                                ))
+                                .into_any_element(),
+                            actions: Some(
+                                row_actions::bar(vec![widgets::icon_button(
                                     ("grid-demo-copy", row_idx),
                                     Icon::Copy,
                                     "Copy",
                                     &theme,
                                 )
+                                .into_any_element()])
                                 .into_any_element(),
-                            ])
-                            .into_any_element(),
-                        ),
-                    }
-                })
-                .collect();
-            let mut props =
-                grid_list::GridListProps::new("showcase-grid-list", columns, items);
+                            ),
+                        }
+                    })
+                    .collect();
+            let mut props = grid_list::GridListProps::new("showcase-grid-list", columns, items);
             props.view_mode = self.grid_demo_mode;
             props.selectable = true;
             props.draggable = true;
@@ -6021,13 +6150,9 @@ impl AppView {
                                 }
                             });
                         })),
-                        on_context_menu: Some(std::rc::Rc::new(move |id, pos, _w, cx| {
+                        on_context_menu: Some(std::rc::Rc::new(move |_id, pos, _w, cx| {
                             entity_ctx.update(cx, |this, cx| {
                                 this.context_menu = Some(pos);
-                                this.push_toast(
-                                    ToastKind::Info,
-                                    format!("Context menu: {id}"),
-                                );
                                 cx.notify();
                             });
                         })),
@@ -6075,13 +6200,9 @@ impl AppView {
                                 }
                             });
                         })),
-                        on_context_menu: Some(std::rc::Rc::new(move |id, pos, _w, cx| {
+                        on_context_menu: Some(std::rc::Rc::new(move |_id, pos, _w, cx| {
                             entity_ctx.update(cx, |this, cx| {
                                 this.context_menu = Some(pos);
-                                this.push_toast(
-                                    ToastKind::Info,
-                                    format!("Tree menu: {id}"),
-                                );
                                 cx.notify();
                             });
                         })),
@@ -6134,17 +6255,377 @@ impl AppView {
                 vec![
                     widgets::card(&theme)
                         .child(heading("6 Visual Styles", &theme))
-                        .child(caption("Minimal, Glass, Metro, Elevated, Soft, Contrast.", &theme))
+                        .child(caption(
+                            "Minimal, Glass, Metro, Elevated, Soft, Contrast.",
+                            &theme,
+                        ))
                         .into_any_element(),
                     widgets::card(&theme)
                         .child(heading("20 Tailwind Colors", &theme))
-                        .child(caption("Red through Rose plus Slate, Zinc and Stone.", &theme))
+                        .child(caption(
+                            "Red through Rose plus Slate, Zinc and Stone.",
+                            &theme,
+                        ))
                         .into_any_element(),
                     widgets::card(&theme)
                         .child(heading("Overlay Tokens", &theme))
-                        .child(caption("Sticky header, scrollable body and sticky footer.", &theme))
+                        .child(caption(
+                            "Sticky header, scrollable body and sticky footer.",
+                            &theme,
+                        ))
                         .into_any_element(),
                 ],
+            ));
+
+        let kit_card = widgets::card(&theme)
+            .child(heading(crate::i18n::t(lang, "showcase.kit_title"), &theme))
+            .child(caption(
+                crate::i18n::t(lang, "showcase.kit_caption"),
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(theme.muted)
+                            .child(crate::i18n::t(lang, "showcase.kbd_hint")),
+                    )
+                    .child(kbd::badge("Ctrl+K", &theme))
+                    .child(kbd::badge("Esc", &theme))
+                    .child(kbd::badge("Ctrl+1…6", &theme)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(widgets::icon_button(
+                        "showcase-icon-search",
+                        Icon::Search,
+                        crate::i18n::t(lang, "search.menu"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-bell",
+                        Icon::Bell,
+                        crate::i18n::t(lang, "title.notifications"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-settings",
+                        Icon::Settings,
+                        crate::i18n::t(lang, "title.settings"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-refresh",
+                        Icon::RefreshCw,
+                        crate::i18n::t(lang, "common.refresh"),
+                        &theme,
+                    ))
+                    .child(widgets::icon_button(
+                        "showcase-icon-copy",
+                        Icon::Copy,
+                        crate::i18n::t(lang, "context.copy"),
+                        &theme,
+                    )),
+            );
+
+        let select_options = vec![
+            select::SelectOption::new("overview", "Overview"),
+            select::SelectOption::new("downloads", "Downloads"),
+            select::SelectOption::new("updates", "Updates"),
+            select::SelectOption::new("resources", "Resources"),
+            select::SelectOption::new("settings", "Settings"),
+            select::SelectOption::new("components", "Components"),
+        ];
+        let selected_option_label = select_options
+            .get(self.showcase_select_index)
+            .map(|option| option.label.clone());
+        let entity_select_toggle = cx.entity().clone();
+        let entity_select_pick = cx.entity().clone();
+        let entity_date_prev = cx.entity().clone();
+        let entity_date_next = cx.entity().clone();
+        let entity_date_pick = cx.entity().clone();
+        let entity_color_pick = cx.entity().clone();
+        let month_names = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let month_index = self.showcase_date_month.saturating_sub(1).min(11) as usize;
+        let month_label = format!("{} {}", month_names[month_index], self.showcase_date_year);
+        let color_presets = [
+            color_picker::ColorPreset {
+                name: "Accent",
+                color: theme.accent,
+            },
+            color_picker::ColorPreset {
+                name: "Success",
+                color: theme.success,
+            },
+            color_picker::ColorPreset {
+                name: "Warning",
+                color: theme.warning,
+            },
+            color_picker::ColorPreset {
+                name: "Danger",
+                color: theme.danger,
+            },
+            color_picker::ColorPreset {
+                name: "Indigo",
+                color: gpui::hsla(235. / 360., 0.56, 0.62, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Emerald",
+                color: gpui::hsla(152. / 360., 0.55, 0.46, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Amber",
+                color: gpui::hsla(38. / 360., 0.9, 0.55, 1.),
+            },
+            color_picker::ColorPreset {
+                name: "Rose",
+                color: gpui::hsla(345. / 360., 0.72, 0.58, 1.),
+            },
+        ];
+        let advanced_forms_card = widgets::card(&theme)
+            .child(heading("Select, DatePicker, ColorPicker", &theme))
+            .child(caption(
+                "Controlled form components with hover, selected and focus states.",
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(16.))
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .w(px(220.))
+                            .child(caption("Select / Combobox", &theme))
+                            .child(select::render(
+                                "showcase-select",
+                                selected_option_label,
+                                "Choose a screen",
+                                self.showcase_select_open,
+                                &select_options,
+                                &theme,
+                                move |_ev, _w, cx| {
+                                    entity_select_toggle.update(cx, |this, cx| {
+                                        this.showcase_select_open = !this.showcase_select_open;
+                                        cx.notify();
+                                    });
+                                },
+                                std::rc::Rc::new(move |id, _ev, _w, cx| {
+                                    let index = match id.as_ref() {
+                                        "overview" => 0,
+                                        "downloads" => 1,
+                                        "updates" => 2,
+                                        "resources" => 3,
+                                        "settings" => 4,
+                                        "components" => 5,
+                                        _ => 0,
+                                    };
+                                    entity_select_pick.update(cx, |this, cx| {
+                                        this.showcase_select_index = index;
+                                        this.showcase_select_open = false;
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(caption("DatePicker", &theme))
+                            .child(date_picker::render(
+                                month_label,
+                                self.showcase_date_year,
+                                self.showcase_date_month,
+                                self.showcase_date_day,
+                                &theme,
+                                move |_ev, _w, cx| {
+                                    entity_date_prev.update(cx, |this, cx| {
+                                        if this.showcase_date_month <= 1 {
+                                            this.showcase_date_month = 12;
+                                            this.showcase_date_year -= 1;
+                                        } else {
+                                            this.showcase_date_month -= 1;
+                                        }
+                                        this.showcase_date_day = None;
+                                        cx.notify();
+                                    });
+                                },
+                                move |_ev, _w, cx| {
+                                    entity_date_next.update(cx, |this, cx| {
+                                        if this.showcase_date_month >= 12 {
+                                            this.showcase_date_month = 1;
+                                            this.showcase_date_year += 1;
+                                        } else {
+                                            this.showcase_date_month += 1;
+                                        }
+                                        this.showcase_date_day = None;
+                                        cx.notify();
+                                    });
+                                },
+                                std::rc::Rc::new(move |day, _ev, _w, cx| {
+                                    entity_date_pick.update(cx, |this, cx| {
+                                        this.showcase_date_day = Some(day);
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .flex_1()
+                            .min_w(px(220.))
+                            .child(caption("ColorPicker", &theme))
+                            .child(color_picker::render(
+                                &color_presets,
+                                self.showcase_color_index,
+                                &theme,
+                                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                                    entity_color_pick.update(cx, |this, cx| {
+                                        this.showcase_color_index = index;
+                                        cx.notify();
+                                    });
+                                }),
+                            )),
+                    ),
+            );
+        let file_items = vec![
+            file_preview::FilePreviewItem::new(
+                "README.md",
+                "Document",
+                "# TM System Manager\n\nDesktop shell built on GPUI.",
+            ),
+            file_preview::FilePreviewItem::new(
+                "settings.json",
+                "Config",
+                "{\n  \"theme\": \"dark\",\n  \"language\": \"vi\"\n}",
+            ),
+            file_preview::FilePreviewItem::new(
+                "release-notes.txt",
+                "Text",
+                "v0.1.0 - initial desktop build",
+            ),
+        ];
+        let entity_file_pick = cx.entity().clone();
+        let advanced_data_card = widgets::card(&theme)
+            .child(heading("CodeBlock & FilePreview", &theme))
+            .child(caption(
+                "Read-only code viewer with copy action and a selectable file preview.",
+                &theme,
+            ))
+            .child(code_block::render(
+                "sample.rs",
+                "Rust",
+                "fn main() {\n    let items = vec![1, 2, 3];\n    println!(\"items: {:?}\", items);\n}",
+                &theme,
+            ))
+            .child(file_preview::render(
+                &file_items,
+                self.showcase_file_index,
+                &theme,
+                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                    entity_file_pick.update(cx, |this, cx| {
+                        this.showcase_file_index = index;
+                        cx.notify();
+                    });
+                }),
+            ));
+        let advanced_feedback_card = widgets::card(&theme)
+            .child(heading("ProgressRing", &theme))
+            .child(caption(
+                "Circular progress drawn with GPUI canvas for compact status tiles.",
+                &theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(18.))
+                    .child(progress_ring::render(
+                        0.32,
+                        72.,
+                        theme.success,
+                        progress_ring::percent_label(0.32),
+                    ))
+                    .child(progress_ring::render(
+                        0.72,
+                        88.,
+                        theme.accent,
+                        progress_ring::percent_label(0.72),
+                    ))
+                    .child(progress_ring::render(
+                        0.91,
+                        72.,
+                        theme.warning,
+                        progress_ring::percent_label(0.91),
+                    )),
+            );
+        let carousel_slides = vec![
+            carousel::CarouselSlide::new(
+                "Unified desktop shell",
+                "One GPUI window with sidebar, titlebar, status bar and overlays.",
+            ),
+            carousel::CarouselSlide::new(
+                "Shared component library",
+                "Buttons, forms, data views, feedback states and overlays.",
+            ),
+            carousel::CarouselSlide::new(
+                "Safe by default",
+                "Sensitive actions ask for confirmation before running.",
+            ),
+        ];
+        let entity_carousel = cx.entity().clone();
+        let advanced_overlays_card = widgets::card(&theme)
+            .child(heading("Carousel", &theme))
+            .child(caption(
+                "Controlled slides with previous/next buttons and dot navigation.",
+                &theme,
+            ))
+            .child(carousel::render(
+                &carousel_slides,
+                self.showcase_carousel_index,
+                &theme,
+                std::rc::Rc::new(move |index, _ev, _w, cx| {
+                    entity_carousel.update(cx, |this, cx| {
+                        this.showcase_carousel_index = index;
+                        cx.notify();
+                    });
+                }),
             ));
 
         let page = self.component_page;
@@ -6154,6 +6635,7 @@ impl AppView {
                 .flex_col()
                 .gap(px(16.))
                 .child(buttons_card)
+                .child(kit_card)
                 .child(badges_card)
                 .child(identity_card)
                 .child(icons_card),
@@ -6163,7 +6645,8 @@ impl AppView {
                 .gap(px(16.))
                 .child(input_card)
                 .child(form_fields_card)
-                .child(file_dialogs_card),
+                .child(file_dialogs_card)
+                .child(advanced_forms_card),
             ComponentPage::Data => div()
                 .flex()
                 .flex_col()
@@ -6171,13 +6654,15 @@ impl AppView {
                 .child(grid_demo_card)
                 .child(tree_demo_card)
                 .child(bento_demo_card)
-                .child(cards_card),
+                .child(cards_card)
+                .child(advanced_data_card),
             ComponentPage::Feedback => div()
                 .flex()
                 .flex_col()
                 .gap(px(16.))
                 .child(alerts_demo_card)
                 .child(progress_card)
+                .child(advanced_feedback_card)
                 .child(loading_card)
                 .child(state_card),
             ComponentPage::Overlays => div()
@@ -6185,6 +6670,7 @@ impl AppView {
                 .flex_col()
                 .gap(px(16.))
                 .child(overlays_card)
+                .child(advanced_overlays_card)
                 .child(accordion_card)
                 .child(nav_card),
         };
@@ -6479,8 +6965,16 @@ impl AppView {
                             .when(self.notifications.is_empty(), |style| style.opacity(0.5))
                             .on_click(cx.listener(
                                 |this, _: &ClickEvent, _window, cx| {
-                                    this.clear_notifications();
-                                    cx.notify();
+                                    let lang = this.settings.language;
+                                    this.open_confirm_dialog(
+                                        DialogKind::ClearNotifications,
+                                        "dialog.clear_notifications.title",
+                                        crate::i18n::t(lang, "dialog.clear_notifications.body")
+                                            .to_string(),
+                                        "common.clear",
+                                        true,
+                                        cx,
+                                    );
                                 },
                             )),
                         ),
@@ -6805,8 +7299,16 @@ impl AppView {
                         &theme,
                     )
                     .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.account_logout(window, cx);
+                        |this, _: &ClickEvent, _window, cx| {
+                            let lang = this.settings.language;
+                            this.open_confirm_dialog(
+                                DialogKind::AccountLogout,
+                                "dialog.logout.title",
+                                crate::i18n::t(lang, "dialog.logout.body").to_string(),
+                                "dialog.logout.confirm",
+                                true,
+                                cx,
+                            );
                         },
                     )),
                 ),
@@ -6998,14 +7500,14 @@ fn segment_button(
     label: impl Into<SharedString>,
     active: bool,
     theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
+) -> gpui_kit::component::button::Button {
     form::segment_button(id, label, active, theme)
 }
 
 fn setting_switch_row(
     title: impl Into<SharedString>,
     description: impl Into<SharedString>,
-    switch: gpui::Stateful<gpui::Div>,
+    switch: impl IntoElement,
     theme: &Theme,
 ) -> impl IntoElement {
     let theme = *theme;
@@ -7045,13 +7547,14 @@ fn task_job_actions(
         crate::services::task::TaskState::Queued
         | crate::services::task::TaskState::Running { .. } => {
             actions = actions.child(
-                widgets::ghost_button(
+                widgets::icon_button(
                     ("task-cancel", id),
+                    Icon::X,
                     crate::i18n::t(lang, "common.cancel"),
                     &theme,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.task_cancel(id, cx);
+                    this.open_cancel_task_dialog(id, cx);
                 })),
             );
         }
@@ -7106,7 +7609,7 @@ fn download_job_actions(
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
+                            this.open_cancel_download_dialog(id, cx);
                         },
                     )),
                 );
@@ -7134,7 +7637,7 @@ fn download_job_actions(
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
+                            this.open_cancel_download_dialog(id, cx);
                         },
                     )),
                 );
@@ -7161,7 +7664,7 @@ fn download_job_actions(
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _window, cx| {
-                            this.downloads_action(cx, move |queue| queue.cancel(id));
+                            this.open_cancel_download_dialog(id, cx);
                         },
                     )),
                 );
@@ -7190,25 +7693,24 @@ fn progress_row(
     progress: f32,
     color: gpui::Hsla,
     theme: &crate::components::theme::Theme,
-) -> gpui::Div {
+) -> impl IntoElement {
     let theme = *theme;
-    gpui::div()
+    let title = title.into();
+    let status = status.into();
+    let bar_id = gpui::SharedString::from(format!("progress-{title}"));
+    div()
         .flex()
         .flex_col()
-        .gap(gpui::px(4.))
+        .gap(px(4.))
+        .child(div().text_size(px(12.)).text_color(theme.text).child(title))
         .child(
-            gpui::div()
-                .text_size(gpui::px(12.))
-                .text_color(theme.text)
-                .child(title.into()),
-        )
-        .child(
-            gpui::div()
-                .text_size(gpui::px(10.))
+            div()
+                .text_size(px(10.))
                 .text_color(theme.muted)
-                .child(status.into()),
+                .child(status),
         )
         .child(crate::components::widgets::progress_bar(
+            bar_id,
             progress,
             color,
             theme.surface,

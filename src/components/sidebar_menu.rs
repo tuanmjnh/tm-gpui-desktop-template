@@ -5,6 +5,7 @@
 //! - Single-item groups navigate directly on click.
 //! - Multi-item groups toggle a solid popover submenu flush against the rail's right edge.
 //!   Clicking outside or pressing `Escape` dismisses the popover cleanly.
+#![allow(clippy::type_complexity)]
 
 use std::rc::Rc;
 
@@ -192,10 +193,9 @@ pub fn render(props: SidebarMenuProps, theme: &Theme) -> impl IntoElement {
                                                             .font_weight(FontWeight::MEDIUM)
                                                     })
                                                     .when(!active, |s| {
-                                                        s.text_color(theme.text)
-                                                            .hover(move |h| {
-                                                                h.bg(theme.surface_hover)
-                                                            })
+                                                        s.text_color(theme.text).hover(move |h| {
+                                                            h.bg(theme.surface_hover)
+                                                        })
                                                     })
                                                     .child(icon(
                                                         item.icon,
@@ -212,9 +212,12 @@ pub fn render(props: SidebarMenuProps, theme: &Theme) -> impl IntoElement {
                                                             .min_w(px(0.))
                                                             .child(item.label),
                                                     )
-                                                    .when_some(item.shortcut, |el, shortcut| {
-                                                        el.child(kbd::badge(shortcut, &theme))
-                                                    })
+                                                    .when_some(
+                                                        item.shortcut.filter(|s| !s.is_empty()),
+                                                        |el, shortcut| {
+                                                            el.child(kbd::badge(shortcut, &theme))
+                                                        },
+                                                    )
                                                     .on_click(move |ev, window, cx| {
                                                         click_cb(ev, window, cx);
                                                     })
@@ -293,12 +296,14 @@ pub fn render(props: SidebarMenuProps, theme: &Theme) -> impl IntoElement {
                                                 style.bg(theme.surface_hover).text_color(theme.text)
                                             })
                                     })
-                                    .child(icon(
+                                    .child(div().flex_none().child(icon(
                                         item.icon,
                                         15.,
                                         if active { theme.accent } else { theme.muted },
-                                    ))
-                                    .child(item.label)
+                                    )))
+                                    .child(
+                                        div().flex_1().min_w(px(0.)).truncate().child(item.label),
+                                    )
                                     .on_click(move |ev, window, cx| {
                                         click_cb(ev, window, cx);
                                     })

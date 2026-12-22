@@ -4,6 +4,7 @@
 //! grid in `ViewMode::Grid` (no HTML-style `<table>`). Supports sortable headers,
 //! row selection + select-all/indeterminate, drag-and-drop reordering, right-click
 //! context menu callback, loading skeletons, empty state, and per-row actions.
+#![allow(clippy::type_complexity)]
 
 use std::rc::Rc;
 
@@ -133,7 +134,11 @@ pub struct GridListProps {
 }
 
 impl GridListProps {
-    pub fn new(id_prefix: &'static str, columns: Vec<GridColumn>, items: Vec<GridListItem>) -> Self {
+    pub fn new(
+        id_prefix: &'static str,
+        columns: Vec<GridColumn>,
+        items: Vec<GridListItem>,
+    ) -> Self {
         Self {
             id_prefix,
             view_mode: ViewMode::List,
@@ -150,6 +155,7 @@ impl GridListProps {
     }
 }
 
+#[derive(Default)]
 pub struct GridListCallbacks {
     pub on_sort: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
     pub on_toggle_all: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
@@ -158,18 +164,6 @@ pub struct GridListCallbacks {
     pub on_reorder: Option<Rc<dyn Fn(SharedString, SharedString, &mut Window, &mut App)>>,
     /// Called with `(item_id, cursor_position)` on right-click.
     pub on_context_menu: Option<Rc<dyn Fn(SharedString, Point<Pixels>, &mut Window, &mut App)>>,
-}
-
-impl Default for GridListCallbacks {
-    fn default() -> Self {
-        Self {
-            on_sort: None,
-            on_toggle_all: None,
-            on_toggle_item: None,
-            on_reorder: None,
-            on_context_menu: None,
-        }
-    }
 }
 
 /// Move the element matching `dragged_id` to the index of `target_id`.
@@ -194,7 +188,11 @@ pub fn reorder_by_id<T>(
 }
 
 /// Render a hybrid `GridList`.
-pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks) -> impl IntoElement {
+pub fn render(
+    props: GridListProps,
+    theme: &Theme,
+    callbacks: GridListCallbacks,
+) -> impl IntoElement {
     let theme = *theme;
     let total = props.items.len();
     let selected_count = props.items.iter().filter(|item| item.selected).count();
@@ -279,7 +277,7 @@ pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks)
                         "Select all",
                         &theme,
                     )
-                    .on_click(move |_ev: &ClickEvent, window, cx| {
+                    .on_click(move |_checked: &bool, window, cx| {
                         if let Some(cb) = &toggle_all_cb {
                             cb(!all_selected, window, cx);
                         }
@@ -350,11 +348,7 @@ pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks)
                     .py(px(10.))
                     .rounded(theme.r(10.))
                     .border_1()
-                    .border_color(if selected {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
+                    .border_color(if selected { theme.accent } else { theme.border })
                     .bg(if selected {
                         theme.accent_soft()
                     } else {
@@ -423,7 +417,7 @@ pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks)
                             "Select row",
                             &theme,
                         )
-                        .on_click(move |_ev: &ClickEvent, window, cx| {
+                        .on_click(move |_checked: &bool, window, cx| {
                             if let Some(cb) = &toggle_cb {
                                 cb(toggle_id.clone(), window, cx);
                             }
@@ -475,11 +469,7 @@ pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks)
                     .p(px(Spacing::MD))
                     .rounded(theme.r(10.))
                     .border_1()
-                    .border_color(if selected {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
+                    .border_color(if selected { theme.accent } else { theme.border })
                     .bg(if selected {
                         theme.accent_soft()
                     } else {
@@ -525,11 +515,13 @@ pub fn render(props: GridListProps, theme: &Theme, callbacks: GridListCallbacks)
                                 "Select item",
                                 &theme,
                             )
-                            .on_click(move |_ev: &ClickEvent, window, cx| {
-                                if let Some(cb) = &toggle_cb {
-                                    cb(toggle_id.clone(), window, cx);
-                                }
-                            }),
+                            .on_click(
+                                move |_checked: &bool, window, cx| {
+                                    if let Some(cb) = &toggle_cb {
+                                        cb(toggle_id.clone(), window, cx);
+                                    }
+                                },
+                            ),
                         );
                     } else {
                         top_bar = top_bar.child(div());

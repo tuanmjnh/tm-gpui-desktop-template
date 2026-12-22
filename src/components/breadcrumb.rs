@@ -1,8 +1,11 @@
 //! Clickable breadcrumb trail placed above page titles to reflect navigation hierarchy.
+#![allow(clippy::type_complexity)]
 
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, App, ClickEvent, FontWeight, IntoElement, Role, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, App, ClickEvent, FontWeight, IntoElement, Role, SharedString, Window,
+};
 
 use super::icons::{icon, Icon};
 use super::theme::{Spacing, Theme};
@@ -32,7 +35,11 @@ impl BreadcrumbItem {
 }
 
 /// Render a horizontal breadcrumb trail separated by `ChevronRight`.
-pub fn render(id_prefix: &'static str, items: Vec<BreadcrumbItem>, theme: &Theme) -> impl IntoElement {
+pub fn render(
+    id_prefix: &'static str,
+    items: Vec<BreadcrumbItem>,
+    theme: &Theme,
+) -> impl IntoElement {
     let theme = *theme;
     let last = items.len().saturating_sub(1);
     let mut row = div()

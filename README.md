@@ -1,19 +1,21 @@
 # TM GPUI Desktop Template
 
-A standalone, runnable Rust desktop starter using **upstream GPUI from Zed**. This is a separate project: it does not depend on the TM Dioxus or TM Tauri templates.
+A standalone, runnable Rust desktop starter built on **GPUI 0.3.0 via gpui-kit 1.1.0**. This is a separate project: it does not depend on the TM Dioxus or TM Tauri templates.
 
 ## Why GPUI
 
 GPUI is a GPU-accelerated Rust UI framework. Unlike Dioxus Desktop and Tauri, it does not render the app UI through a browser WebView/DOM. Views are Rust entities that produce GPUI element trees; changes are explicit and trigger redraw notifications.
 
-GPUI is pre-1.0 and can introduce breaking API changes. This template pins GPUI and `gpui_platform` to `0.3.0`, commits `Cargo.lock`, and tracks Rust `stable` via `rust-toolchain.toml`. Re-check official docs and release notes before upgrading.
+GPUI is pre-1.0 and can introduce breaking API changes. This template depends on `gpui-kit = "1.1.0"` (which brings the matching GPUI 0.3.0 family, `gpui-base`, `gpui-component` and the kit icon assets) and aliases it as `gpui`, commits `Cargo.lock`, and tracks Rust `stable` via `rust-toolchain.toml`. Re-check the gpui-kit docs and release notes before upgrading.
 
 ## Included
 
 - A native GPUI window (`src/app.rs` `AppView`) with sidebar, header, content area and status bar.
 - Six screens: Overview, Downloads, Updates, Resource Center, Settings and a Components showcase. Switch with `Ctrl+1..6` (`Cmd+1..6` on macOS).
 - Dark, Light and System themes driven by `ThemeMode` and the platform appearance, saved to `<app config dir>/settings.json`.
-- Interactive kit in `src/components/`: buttons, badges, cards, progress bars, switches, tabs/segmented controls, text input with selection/clipboard key bindings, modal dialog overlay, slideover, anchored popover, hover tooltip and toast stack.
+- **gpui-kit components** for buttons, switches, checkboxes, alerts, tooltips, keyboard hints, notifications and Lucide icons; the app palette is mirrored into the gpui-kit theme (`theme::sync_kit`). Thinner app adapters in `src/components/` cover the remaining layout pieces: text input (selection/clipboard/IME), modal dialog, slideover, popover, titlebar, sidebar, markdown, grid list and tree menu.
+- **Responsive layout:** below 1120px the expanded sidebar collapses to its 64px icon rail, content padding shrinks, overlays cap to the window width and bento tiles wrap; minimum window size is 820x560.
+- **Icon + tooltip actions:** icon-only controls (titlebar, sidebar footer, row actions) carry accessible labels and tooltips; long titles, sidebar labels and status text truncate with ellipsis so text never overlaps.
 - Command palette (`Ctrl/Cmd+K`) with search over screens and documents, a right-click context menu (Cut, Copy, Paste, Select all, Reload), and window state persistence (`window-state.json` stores position, size and maximized state).
 - Application services in `src/services/`:
   - `download`: real HTTP download queue (queue/pause/resume/cancel/retry, URL validation, filename sanitizing, resume, SHA-256).
@@ -34,7 +36,8 @@ This is a working starter template, not a production-ready app framework:
 - **Task queue is real.** `services/task.rs` runs work on worker threads with bounded concurrency and cancellation.
 - **Downloads and updates are real.** Downloads use HTTP with `.part` staging, resume, SHA-256 and bounded concurrency. Updates use manifest fetch, Ed25519 signature verification, SemVer ordering, channel gating, rollout gating and installer planning. Install runs the platform installer; no automatic relaunch is performed.
 - **Resource Center samples are demo data.** CPU/memory curves come from deterministic formulas in `ResourceMonitor::collect_sample`, not OS probes. Core count is real.
-- **i18n covers EN/VI.** All screen text, dialogs, toasts, notifications, titles, tooltips and component docs go through `src/i18n.rs`. Brand names, demo task titles and input placeholders stay as fixed strings.
+- **i18n covers EN/VI.** All screen text, dialogs, notifications, titles, tooltips and component docs go through `src/i18n.rs`. Brand names, demo task titles and input placeholders stay as fixed strings.
+- **Notifications are used sparingly.** gpui-kit `Notification` items show only for outcomes the user cannot see directly (save/load errors, async update/cleanup/account results, storage errors). Changing a setting saves silently with no toast.
 - **Notifications** slide over from the bell, track unread count and per-item read state.
 - **Window state is persisted** to `window-state.json` in the app config directory and restored at startup.
 - **Local account is real.** `services/account.rs` stores one account per device in `<data>/account.json` with a random salt and SHA-256 password hash. The Account slideover supports register, sign in, profile edit, password change and sign out. It is local-only: no server or network authentication is included.
@@ -42,7 +45,7 @@ This is a working starter template, not a production-ready app framework:
 - **Settings persistence and storage cleanup are real filesystem operations** under the OS app directories, covered by unit tests. Cleanup skips symlinks, checks canonical containment in app-owned roots and never touches config, data or downloads.
 - **Custom titlebar follows the Dioxus layout:** 42px theme-aware bar on every platform with brand/version, Search, Notifications (unread badge), Settings and Account actions, maximize/restore icon switching, window controls and a right-click context menu (Minimize / Maximize or Restore / Close). The Settings slideover opens from the titlebar gear. macOS keeps native traffic-light buttons; Windows hides the native titlebar via `appears_transparent: true`; Linux uses client-side decorations.
 - **Settings parity:** the Settings slideover (titlebar gear) covers appearance, language, channel, concurrency, auto update toggles, sidebar mode, accent, corner radius and cache/log limits, with Cancel (restores the values from when the panel opened) and Save buttons. The Updates screen has a Check settings card for provider (GitHub Releases or signed manifest), repository, manifest URL, trusted Ed25519 public key with validation and Ask before installing.
-- **Icon pack:** `src/components/icons.rs` embeds 44 Lucide icons as SVG markup from `dioxus-icons`; icons paint through `gpui::svg()` and take their color from the active theme and accent color. Used in the titlebar, sidebar navigation and footer, header and main action buttons.
+- **Icon pack:** `src/components/icons.rs` maps the app's semantic `Icon` enum to gpui-kit `IconName`; icons load from the `gpui-kit-assets` Lucide bundle and take their color from the active theme and accent color. Used in the titlebar, sidebar navigation and footer, header and main action buttons.
 - **Verified on Windows only** (see `docs/BUILD_VERIFICATION.md`). macOS and Linux paths compile behind `cfg` but have not been runtime-tested here.
 
 ## Requirements
@@ -159,8 +162,8 @@ tm-gpui-desktop-template/
 ├── src/
 │   ├── main.rs              # Keybindings, window options, app startup
 │   ├── app.rs               # AppView: shell, screens, overlays, tick loop
-│   ├── components/          # theme, widgets, input, dialog, slideover, popover,
-│   │                        # tooltip, toast, card, titlebar
+│   ├── components/          # gpui-kit adapters (widgets, alert, tooltip, kbd, icons),
+│   │                        # theme, input, dialog, slideover, popover, titlebar, ...
 │   └── services/            # settings, storage, window_state, download, task,
 │                            # update, updates, resources, trusted_key
 ├── scripts/                 # dev/check/build/clean for PowerShell and Bash
@@ -172,5 +175,6 @@ tm-gpui-desktop-template/
 
 - GPUI upstream: https://github.com/zed-industries/gpui
 - GPUI docs: https://docs.rs/gpui/latest/gpui/
-- GPUI platform crate: https://docs.rs/gpui_platform/latest/gpui_platform/
+- gpui-kit docs: https://gpui-kit.com/docs/
+- gpui-kit components: https://gpui-kit.com/component
 - GPUI getting started: https://gpui.rs/docs/

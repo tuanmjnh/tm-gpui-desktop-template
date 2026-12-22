@@ -1,5 +1,6 @@
 //! Hierarchical tree menu with expand/collapse, active selection, right-click
 //! context menu callback, and drag-and-drop reordering / reparenting.
+#![allow(clippy::type_complexity)]
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -93,7 +94,11 @@ fn remove_node(nodes: &mut Vec<TreeNode>, target_id: &str) -> Option<TreeNode> {
     None
 }
 
-fn insert_relative(nodes: &mut Vec<TreeNode>, target_id: &str, moving: TreeNode) -> Option<TreeNode> {
+fn insert_relative(
+    nodes: &mut Vec<TreeNode>,
+    target_id: &str,
+    moving: TreeNode,
+) -> Option<TreeNode> {
     if let Some(pos) = nodes.iter().position(|n| n.id == target_id) {
         nodes.insert(pos, moving);
         return None;
@@ -103,9 +108,7 @@ fn insert_relative(nodes: &mut Vec<TreeNode>, target_id: &str, moving: TreeNode)
         if let Some(m) = pending.take() {
             pending = insert_relative(&mut node.children, target_id, m);
         }
-        if pending.is_none() {
-            return None;
-        }
+        pending.as_ref()?;
     }
     pending
 }
@@ -122,9 +125,7 @@ fn insert_as_child(nodes: &mut [TreeNode], target_id: &str, moving: TreeNode) ->
         if let Some(m) = pending.take() {
             pending = insert_as_child(&mut node.children, target_id, m);
         }
-        if pending.is_none() {
-            return None;
-        }
+        pending.as_ref()?;
     }
     pending
 }
