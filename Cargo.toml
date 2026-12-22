@@ -30,7 +30,10 @@ getrandom = "0.2"
 [build-dependencies]
 winresource = "0.1"
 
-[profile.dev.package.ring]
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
 debug = false
 
 [profile.release.package.ring]

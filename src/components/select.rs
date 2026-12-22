@@ -45,6 +45,8 @@ pub fn render(
         .id("select-menu")
         .role(gpui::Role::Menu)
         .w(px(220.))
+        .max_h(px(200.))
+        .overflow_y_scroll()
         .p(px(6.))
         .rounded(theme.r(10.))
         .bg(theme.surface)
@@ -116,7 +118,7 @@ pub fn render(
                 deferred(
                     anchored()
                         .anchor(Anchor::TopLeft)
-                        .offset(point(px(0.), px(6.)))
+                        .offset(point(px(0.), px(4.)))
                         .snap_to_window_with_margin(px(8.))
                         .child(menu),
                 )

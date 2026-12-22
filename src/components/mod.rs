@@ -5,6 +5,7 @@ pub mod bento_grid;
 pub mod breadcrumb;
 pub mod card;
 pub mod carousel;
+pub mod checkbox;
 pub mod code_block;
 pub mod color_picker;
 pub mod date_picker;
