@@ -745,9 +745,6 @@ impl AppView {
         if let Some(warning) = startup_warning {
             view.push_toast(ToastKind::Warning, warning);
         }
-        if view.settings.auto_check_updates {
-            let _ = view.updates.check_now();
-        }
 
         window.focus(&focus_handle, cx);
 
