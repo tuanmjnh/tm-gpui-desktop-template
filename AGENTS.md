@@ -128,3 +128,65 @@ and `docs/`. For what we merge, read [CONTRIBUTING.md](CONTRIBUTING.md).
 - The gallery and `website/demos/counter` don't commit a `Cargo.lock`.
   `script/sync-lockfile <dir>` derives one from the root lockfile, so update
   only the root `Cargo.lock` when dependencies change.
+
+---
+
+## TM Desktop Template Conventions & Gotchas
+
+### Popover / `⋮` & Right-Click Context Menus (`src/components/dropdown_menu.rs`)
+
+- **Always anchor `⋮` menus to the button, never the row.** Wrap the trigger
+  button in `let mut more_wrap = div().relative().child(more_btn);` and attach
+  `deferred(dropdown_menu::anchored_at(pos).child(panel)).with_priority(800)` to
+  `more_wrap`. Attaching it to a full-width row/card misaligns the popover when
+  `pos` is `None`.
+- Always reuse `dropdown_menu::anchored_at(pos)` (uses
+  `.snap_to_window_with_margin(px(8.))` so menus never clip window edges); do
+  not duplicate inline `anchored()` blocks in screens.
+- For **right-click**, store `Some(event.position)` in `*_menu_pos`, clear all
+  other modules' `*_open_menu`/`*_menu_pos` flags, and call
+  `cx.stop_propagation()`. For **`⋮` button click**, reset `*_menu_pos = None`.
+- `dropdown_menu::menu_item(id, label, color, &theme, on_click)` returns
+  `AnyElement` directly (do not chain `.child()` / `.on_click()` on it).
+- Register every `*_open_menu` / `*_menu_pos` pair in **both**:
+  1. `click_away_backdrop` (priority `799`)
+  2. `close_top_overlay` (`Escape`)
+- Stop propagation on `MouseButton::Left` inside the popover panel so clicking
+  a menu item does not get dismissed by the backdrop first.
+- Never clear `*_open_menu` inside `render()`.
+- Use `Icon::Ellipsis` for the `⋮` button (`Icon::MoreHorizontal` does not exist).
+
+### Dynamic Height & Inner Scroll on List Pages
+
+- Keep `page_header` and compact status strips fixed at the top; wrap list
+  bodies in:
+  `div().id("...").w_full().max_h(px((self.viewport_height - OFFSET).max(240.0))).overflow_y_scroll()`
+- Always assign `.id(...)` before `.overflow_y_scroll()`.
+
+### Slideovers, Modals & Confirm Dialogs
+
+- Put sticky tab switchers and destructive bulk actions in `slideover_footer`,
+  not inside the scrollable body.
+- Require a `destructive` confirm dialog (`DialogKind` + `open_confirm_dialog`)
+  for irreversible actions (deleting records, stopping all processes, clearing
+  history).
+- Keep `DialogKind` `Copy`: store pending IDs/paths on `AppView` instead of
+  inside enum variants.
+
+### Persistence & Secrets
+
+- Store shared UI preferences in `Settings` (`settings.json`) with
+  `#[serde(default)]` so older configs load cleanly.
+- Never persist passwords, API keys, or PINs in plaintext on disk or in git.
+
+### Windows Shell, Paths & Processes
+
+- Explorer folder opens: strip `\\?\`, replace `/` with `\`, and invoke
+  `explorer.exe` with `.raw_arg(format!("\"{cleaned}\""))`.
+- PowerShell log tail windows: force UTF-8 console encoding and
+  `Get-Content -Encoding UTF8`.
+
+### Verification Before Finishing
+
+- Run:
+  `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace --quiet`
