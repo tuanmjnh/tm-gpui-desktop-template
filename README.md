@@ -171,6 +171,26 @@ tm-gpui-desktop-template/
 └── .gitignore
 ```
 
+## Versioning (Cargo)
+
+At runtime, `APP_VERSION` reads `env!("CARGO_PKG_VERSION")` from `Cargo.toml`.
+
+- **One-command bump (works with or without `cargo-edit`):**
+  ```powershell
+  .\scripts\bump-version.ps1 patch          # 0.1.1 -> 0.1.2
+  .\scripts\bump-version.ps1 minor          # 0.1.1 -> 0.2.0
+  .\scripts\bump-version.ps1 major          # 0.1.1 -> 1.0.0
+  .\scripts\bump-version.ps1 -Set 0.2.5     # set explicit semver
+  ```
+- **Direct `cargo-edit` CLI** (install once with `cargo install cargo-edit`):
+  ```powershell
+  cargo set-version --workspace --bump patch
+  cargo set-version --workspace --bump minor
+  cargo set-version --workspace --bump major
+  cargo set-version --workspace 0.2.5
+  ```
+- Rebuild after bumping so the new version is embedded in the binary (`cargo build --release`).
+
 ## Official references
 
 - GPUI upstream: https://github.com/zed-industries/gpui
